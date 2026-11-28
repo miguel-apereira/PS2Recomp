@@ -1,5 +1,7 @@
 #include "runtime/ps2_vfs.h"
 
+#include "ps2_host_files.h"
+
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_rom_device.h"
 
@@ -177,6 +179,26 @@ int32_t PS2Vfs::open(std::string_view path, uint32_t flags, const PS2VfsMounts &
         if (!resolveHostPath(path, mounts, hostPath))
             return -1;
 
+        // A read-only open of a file the host file overlay serves.
+        if ((flags & PS2_FIO_O_RDWR) == PS2_FIO_O_RDONLY && (flags & (PS2_FIO_O_CREAT | PS2_FIO_O_TRUNC)) == 0u)
+        {
+            std::vector<uint8_t> bytes;
+            bool served = false;
+            const bool read = ps2x::readOverlayFile(hostPath, bytes, served);
+            if (served)
+            {
+                if (!read)
+                    return -1;
+                file = std::make_unique<MemoryOpenFile>(std::move(bytes));
+            }
+        }
+    }
+    if (!file)
+    {
+        std::filesystem::path hostPath;
+        if (!resolveHostPath(path, mounts, hostPath))
+            return -1;
+
         std::error_code existsError;
         const bool exists = std::filesystem::exists(hostPath, existsError);
         if (existsError || (exists && (flags & (PS2_FIO_O_CREAT | PS2_FIO_O_EXCL)) == (PS2_FIO_O_CREAT | PS2_FIO_O_EXCL)))
@@ -249,6 +271,14 @@ bool PS2Vfs::stat(std::string_view path, const PS2VfsMounts &mounts, const PS2Ro
     std::filesystem::path hostPath;
     if (!resolveHostPath(path, mounts, hostPath))
         return false;
+    if (const std::shared_ptr<ps2x::HostFileOverlay> overlay = ps2x::hostFileOverlay())
+    {
+        if (overlay->fileSize(hostPath, result.size))
+        {
+            result.readOnly = true;
+            return true;
+        }
+    }
     std::error_code error;
     const auto status = std::filesystem::status(hostPath, error);
     if (error || !std::filesystem::exists(status))

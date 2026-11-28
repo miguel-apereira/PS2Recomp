@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <unordered_map>
 
@@ -99,8 +100,9 @@ private:
     uint64_t m_nextToken = 1;
     struct HostFile
     {
-        std::FILE *stream = nullptr;
+        std::FILE *stream = nullptr; // null for a file the host file overlay serves
         uint64_t size = 0u;
+        std::filesystem::path overlayPath;
     };
     mutable std::mutex m_hostFileMutex;
     std::unordered_map<uint64_t, HostFile> m_hostFiles;

@@ -1,4 +1,5 @@
 #include "ps2_iop_host.h"
+#include "ps2_host_files.h"
 
 #include "ps2_runtime.h"
 #include "ps2_stubs.h"
@@ -304,6 +305,21 @@ uint64_t PS2IopHostAdapter::openHostFile(std::string_view path)
     }
 
     const std::filesystem::path hostPath{std::string(path)};
+    if (const std::shared_ptr<ps2x::HostFileOverlay> overlay = ps2x::hostFileOverlay())
+    {
+        uint64_t overlaySize = 0u;
+        if (overlay->fileSize(hostPath, overlaySize))
+        {
+            std::lock_guard<std::mutex> lock(m_hostFileMutex);
+            uint64_t handle = m_nextHostFileHandle++;
+            if (handle == 0u)
+            {
+                handle = m_nextHostFileHandle++;
+            }
+            m_hostFiles.emplace(handle, HostFile{nullptr, overlaySize, hostPath});
+            return handle;
+        }
+    }
 #if defined(_WIN32)
     std::FILE *stream = ::_wfopen(hostPath.c_str(), L"rb");
 #else
@@ -337,7 +353,7 @@ bool PS2IopHostAdapter::hostFileSize(uint64_t handle, uint64_t &size) const
     size = 0u;
     std::lock_guard<std::mutex> lock(m_hostFileMutex);
     const auto it = m_hostFiles.find(handle);
-    if (it == m_hostFiles.end() || !it->second.stream)
+    if (it == m_hostFiles.end() || (!it->second.stream && it->second.overlayPath.empty()))
     {
         return false;
     }
@@ -357,11 +373,31 @@ bool PS2IopHostAdapter::readHostFile(uint64_t handle,
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(m_hostFileMutex);
+    std::unique_lock<std::mutex> lock(m_hostFileMutex);
     const auto it = m_hostFiles.find(handle);
-    if (it == m_hostFiles.end() || !it->second.stream)
+    if (it == m_hostFiles.end() || (!it->second.stream && it->second.overlayPath.empty()))
     {
         return false;
+    }
+
+    if (!it->second.stream)
+    {
+        // Served by the host file overlay: reads past the end stop there, like fread.
+        const std::filesystem::path path = it->second.overlayPath;
+        const uint64_t fileSize = it->second.size;
+        lock.unlock();
+        const std::shared_ptr<ps2x::HostFileOverlay> overlay = ps2x::hostFileOverlay();
+        if (!overlay)
+        {
+            return false;
+        }
+        const size_t wanted = offset >= fileSize ? 0u : static_cast<size_t>(std::min<uint64_t>(size, fileSize - offset));
+        if (wanted != 0u && !overlay->readFile(path, offset, destination, wanted))
+        {
+            return false;
+        }
+        bytesRead = wanted;
+        return true;
     }
 
 #if defined(_WIN32)
