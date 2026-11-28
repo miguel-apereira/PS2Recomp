@@ -1,4 +1,5 @@
 #include "ps2_runtime.h"
+#include "ps2_host_files.h"
 #include "ps2_log.h"
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
@@ -119,11 +120,28 @@ namespace
 
     bool computeFileCrc32(const std::string &path, uint32_t &crcOut)
     {
-        std::ifstream file(path, std::ios::binary);
-        if (!file.is_open())
+        std::vector<uint8_t> overlayBytes;
+        bool fromOverlay = false;
+        const bool overlayRead = ps2x::readOverlayFile(std::filesystem::path(path), overlayBytes, fromOverlay);
+        if (fromOverlay && !overlayRead)
         {
             return false;
         }
+        std::istringstream overlayStream;
+        std::ifstream diskFile;
+        if (fromOverlay)
+        {
+            overlayStream.str(std::string(overlayBytes.begin(), overlayBytes.end()));
+        }
+        else
+        {
+            diskFile.open(path, std::ios::binary);
+            if (!diskFile.is_open())
+            {
+                return false;
+            }
+        }
+        std::istream &file = fromOverlay ? static_cast<std::istream &>(overlayStream) : diskFile;
 
         static const std::array<uint32_t, 256> table = []
         {
@@ -903,12 +921,31 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
 {
     configureIoPathsFromElf(elfPath);
 
-    std::ifstream file(elfPath, std::ios::binary);
-    if (!file)
+    // The host file overlay may hold the ELF instead of the disk.
+    std::vector<uint8_t> overlayBytes;
+    bool fromOverlay = false;
+    const bool overlayRead = ps2x::readOverlayFile(std::filesystem::path(elfPath), overlayBytes, fromOverlay);
+    std::istringstream overlayStream;
+    std::ifstream diskFile;
+    if (fromOverlay)
     {
-        std::cerr << "Failed to open ELF file: " << elfPath << std::endl;
-        return false;
+        if (!overlayRead)
+        {
+            std::cerr << "Failed to read ELF file: " << elfPath << std::endl;
+            return false;
+        }
+        overlayStream.str(std::string(overlayBytes.begin(), overlayBytes.end()));
     }
+    else
+    {
+        diskFile.open(elfPath, std::ios::binary);
+        if (!diskFile)
+        {
+            std::cerr << "Failed to open ELF file: " << elfPath << std::endl;
+            return false;
+        }
+    }
+    std::istream &file = fromOverlay ? static_cast<std::istream &>(overlayStream) : diskFile;
 
     file.seekg(0, std::ios::end);
     const std::streamoff fileSize = file.tellg();
