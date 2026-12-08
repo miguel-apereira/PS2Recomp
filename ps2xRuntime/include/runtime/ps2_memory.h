@@ -444,6 +444,7 @@ public:
     void serviceIpu();
     PS2VifDevice *m_vif[2] = {};
     bool m_vifChainEnding[2] = {};
+    bool m_ipuChainEnding = false; // channel 4 sent its last chain tag's data
     void serviceVif(int unit);
     Vu1MscalCallback m_vu1MscalCallback;
     Vu1MscntCallback m_vu1MscntCallback;

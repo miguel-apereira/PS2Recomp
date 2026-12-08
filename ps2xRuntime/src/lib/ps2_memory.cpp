@@ -2900,10 +2900,11 @@ void PS2Memory::clearModifiedFlag(uint32_t address, uint32_t size)
     }
 }
 
-// DMA channels 3 (from IPU) and 4 (to IPU) in normal mode: a channel runs as
-// far as the IPU lets it (its output, the room in its input FIFO), and
-// finishes (CHCR.STR cleared, D_STAT.CIS set, DMAC interrupt raised) once its
-// QWC reaches zero.
+// DMA channels 3 (from IPU) and 4 (to IPU): a channel runs as far as the IPU
+// lets it (its output, the room in its input FIFO), and finishes (CHCR.STR
+// cleared, D_STAT.CIS set, DMAC interrupt raised) once its QWC reaches zero:
+// in normal mode, or for channel 4 in source-chain mode after an end or refe
+// tag, or a tag IRQ with CHCR.TIE.
 void PS2Memory::serviceIpu()
 {
     if (!m_ipu)
@@ -2951,8 +2952,63 @@ void PS2Memory::serviceIpu()
             }
             if ((qwcReg & 0xFFFFu) == 0u)
             {
-                finish(0x1000B400u, 4u);
-                progress = true;
+                // Source-chain mode (CHCR.MOD = 1): read the next tag, as the
+                // VIF channels do.
+                uint32_t &chcrReg = m_ioRegisters[0x1000B400u];
+                uint32_t &tadrReg = m_ioRegisters[0x1000B430u];
+                const uint32_t chcr = chcrReg;
+                if (((chcr >> 2) & 0x3u) != 1u || m_ipuChainEnding)
+                {
+                    m_ipuChainEnding = false;
+                    finish(0x1000B400u, 4u);
+                    progress = true;
+                }
+                else
+                {
+                    const uint32_t tadr = tadrReg;
+                    uint32_t tag[4] = {};
+                    if (const uint8_t *source = guestPointer(tadr, 16u))
+                    {
+                        std::memcpy(tag, source, sizeof(tag));
+                    }
+                    const uint32_t qwc = tag[0] & 0xFFFFu;
+                    const uint32_t id = (tag[0] >> 28) & 0x7u;
+                    const uint32_t addr = tag[1] & 0xFFFFFFF0u;
+                    chcrReg = (chcr & 0xFFFFu) | (tag[0] & 0xFFFF0000u);
+                    qwcReg = qwc;
+                    bool end = false;
+                    switch (id)
+                    {
+                    case 0: // refe
+                        madrReg = addr;
+                        tadrReg = tadr + 16u;
+                        end = true;
+                        break;
+                    case 1: // cnt
+                        madrReg = tadr + 16u;
+                        tadrReg = tadr + 16u + qwc * 16u;
+                        break;
+                    case 2: // next
+                        madrReg = tadr + 16u;
+                        tadrReg = addr;
+                        break;
+                    case 3: // ref
+                    case 4: // refs
+                        madrReg = addr;
+                        tadrReg = tadr + 16u;
+                        break;
+                    default: // end (call and ret are not used with the IPU)
+                        madrReg = tadr + 16u;
+                        end = true;
+                        break;
+                    }
+                    if ((tag[0] & 0x80000000u) != 0u && (chcr & 0x80u) != 0u) // tag IRQ with CHCR.TIE
+                    {
+                        end = true;
+                    }
+                    m_ipuChainEnding = end;
+                    progress = true;
+                }
             }
         }
 
