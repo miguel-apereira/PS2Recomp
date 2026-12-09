@@ -4,6 +4,7 @@
 #include <cstring>
 #include <cstdint>
 #include <vector>
+#include <span>
 #include <string>
 #include <string_view>
 #include <functional>
@@ -110,9 +111,9 @@ public:
     // the IOP modules that still run interpreted: exports(ordinal, a0..a3,
     // result) returns true and sets the return value for each it has.
     // Runs on the IOP's thread.
-    using HostIopExports = std::function<bool(uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result)>;
+    using HostIopExports = std::function<bool(uint32_t ordinal, const uint32_t (&args)[8], uint32_t &result)>;
     void registerHostIopExports(std::string library, HostIopExports exports);
-    bool callHostIopExport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result);
+    bool callHostIopExport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[8], uint32_t &result);
     // Runs on every vertical blank.
     void addHostVBlankHandler(HostVBlankHandler handler);
     void runHostVBlankHandlers(uint8_t *rdram);
@@ -132,6 +133,7 @@ public:
     bool writeIopMemory(uint32_t address, const void *source, size_t size);
     bool zeroIopMemory(uint32_t address, size_t size);
     bool isIopMemoryRange(uint32_t address, size_t size) const;
+    std::span<uint8_t> iopRam();
 
     using DebugUiCallback = void (*)(PS2Runtime &runtime, void *userData);
     void setDebugUiCallbacks(DebugUiCallback initCallback,

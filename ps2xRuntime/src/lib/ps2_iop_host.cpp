@@ -195,7 +195,7 @@ bool PS2IopHostAdapter::normalizeGuestAddress(uint32_t address, uint32_t &normal
     return true;
 }
 
-bool PS2IopHostAdapter::hostImport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result)
+bool PS2IopHostAdapter::hostImport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[8], uint32_t &result)
 {
     return m_runtime.callHostIopExport(library, ordinal, args, result);
 }

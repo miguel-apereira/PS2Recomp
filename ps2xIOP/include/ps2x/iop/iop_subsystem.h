@@ -4,6 +4,7 @@
 #include "ps2x/iop/iop_types.h"
 
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +41,9 @@ namespace ps2x::iop
         [[nodiscard]] bool writeMemory(uint32_t address, const void *source, size_t size);
         [[nodiscard]] bool zeroMemory(uint32_t address, size_t size);
         [[nodiscard]] bool isMemoryRange(uint32_t address, size_t size) const;
+        // All of IOP RAM, for host code that a transfer reads as it goes
+        // (an SPU2 AutoDMA buffer the EE keeps refilling).
+        [[nodiscard]] std::span<uint8_t> ram() noexcept;
 
         [[nodiscard]] DebugSnapshot debugSnapshot() const;
 

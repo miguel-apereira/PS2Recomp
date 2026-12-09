@@ -345,7 +345,12 @@ namespace ps2x::iop::detail
                 return ImportDisposition::Handled;
 
             {
-                const uint32_t args[4] = {cpu.gpr[4], cpu.gpr[5], cpu.gpr[6], cpu.gpr[7]};
+                // a0-a3, then the next four arguments from the caller's
+                // stack (o32: the fifth is at sp + 16).
+                const uint32_t sp = cpu.gpr[29];
+                const uint32_t args[8] = {cpu.gpr[4], cpu.gpr[5], cpu.gpr[6], cpu.gpr[7],
+                                          memory.read32(sp + 16), memory.read32(sp + 20),
+                                          memory.read32(sp + 24), memory.read32(sp + 28)};
                 uint32_t result = 0;
                 if (host.hostImport(call.library, call.ordinal, args, result))
                 {
@@ -838,6 +843,11 @@ namespace ps2x::iop::detail
     {
         const WakeAfter wake{m_impl->idleUntil};
         return m_impl->memory.freeAllocation(address);
+    }
+
+    std::span<uint8_t> IopEmulator::ram() noexcept
+    {
+        return m_impl->memory.mutableRam();
     }
 
     bool IopEmulator::readMemory(uint32_t address, void *destination, size_t size) const

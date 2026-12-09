@@ -82,6 +82,7 @@ namespace ps2x::iop::detail
         [[nodiscard]] IopSpu2 *spu2() const noexcept { return m_spu2; }
         static constexpr uint32_t Spu2RegistersEnd = Spu2Base + 0x800u;
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
+        [[nodiscard]] std::span<uint8_t> mutableRam() noexcept { return m_ram; }
 
         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
 

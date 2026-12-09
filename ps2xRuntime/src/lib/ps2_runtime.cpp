@@ -661,7 +661,7 @@ void PS2Runtime::registerHostIopExports(std::string library, HostIopExports expo
     m_hostIopExports.emplace_back(std::move(library), std::move(exports));
 }
 
-bool PS2Runtime::callHostIopExport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result)
+bool PS2Runtime::callHostIopExport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[8], uint32_t &result)
 {
     for (const auto &[name, exports] : m_hostIopExports)
     {
@@ -789,6 +789,11 @@ bool PS2Runtime::freeIopMemory(uint32_t address)
 bool PS2Runtime::readIopMemory(uint32_t address, void *destination, size_t size) const
 {
     return m_iopSubsystem && m_iopSubsystem->readMemory(address, destination, size);
+}
+
+std::span<uint8_t> PS2Runtime::iopRam()
+{
+    return m_iopSubsystem ? m_iopSubsystem->ram() : std::span<uint8_t>{};
 }
 
 bool PS2Runtime::writeIopMemory(uint32_t address, const void *source, size_t size)

@@ -229,6 +229,11 @@ namespace ps2x::iop
         return m_impl->emulator.freeMemory(address);
     }
 
+    std::span<uint8_t> IopSubsystem::ram() noexcept
+    {
+        return m_impl->emulator.ram();
+    }
+
     bool IopSubsystem::readMemory(uint32_t address, void *destination, size_t size) const
     {
         return m_impl->emulator.readMemory(address, destination, size);

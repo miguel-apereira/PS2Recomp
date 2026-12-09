@@ -136,9 +136,9 @@ namespace ps2x::iop
 
         // An export of a module the host replaces with its own code (see
         // PS2Runtime::registerHostIopExports), called by an interpreted
-        // module with its first four arguments. True if the host has it;
-        // result is then the call's return value.
-        virtual bool hostImport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result)
+        // module with its first eight arguments (a0-a3, then the stack). True
+        // if the host has it; result is then the call's return value.
+        virtual bool hostImport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[8], uint32_t &result)
         {
             (void)library;
             (void)ordinal;
