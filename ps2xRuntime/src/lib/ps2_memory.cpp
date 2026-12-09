@@ -1832,6 +1832,8 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
         return false;
 
     const uint32_t mode = (chcr >> 2u) & 0x3u;
+    if (mode == 1u && channelBase == kSprToChannel)
+        return processToScratchpadChain(chcr);
     if (mode != 0u)
         return false;
 
@@ -1903,6 +1905,119 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
     m_ioRegisters[channelBase + 0x20u] = 0u;
     m_ioRegisters[channelBase + 0x80u] = (originalSadr + byteCount) & 0x3FF0u;
     completeDmacChannel(channelBase, fromScratchpad ? 8u : 9u);
+    return true;
+}
+
+// toSPR in source-chain mode: tags from main memory (TADR), their data to the
+// scratchpad at SADR one after the other (libmpeg fetches its reference
+// blocks this way). The whole chain runs at once; it ends after an end or
+// refe tag, a ret with no address on the stack, or a tag IRQ with CHCR.TIE.
+bool PS2Memory::processToScratchpadChain(uint32_t chcr)
+{
+    static constexpr uint32_t kChannel = 0x1000D400u;
+    uint32_t &chcrReg = m_ioRegisters[kChannel];
+    uint32_t &madrReg = m_ioRegisters[kChannel + 0x10u];
+    uint32_t &qwcReg = m_ioRegisters[kChannel + 0x20u];
+    uint32_t &tadrReg = m_ioRegisters[kChannel + 0x30u];
+    uint32_t &sadrReg = m_ioRegisters[kChannel + 0x80u];
+    uint32_t stack[2] = {m_ioRegisters[kChannel + 0x40u], m_ioRegisters[kChannel + 0x50u]};
+    uint32_t depth = (chcr >> 4u) & 0x3u;
+
+    const auto copyToScratchpad = [this, &sadrReg](uint32_t address, uint32_t qwc)
+    {
+        for (uint32_t i = 0; i < qwc; ++i)
+        {
+            const uint32_t offset = sadrReg & (PS2_SCRATCHPAD_SIZE - 16u);
+            uint32_t physical = 0u;
+            try
+            {
+                physical = translateAddress(address + i * 16u);
+            }
+            catch (const std::exception &)
+            {
+                physical = PS2_RAM_SIZE;
+            }
+            if (physical + 16u <= PS2_RAM_SIZE)
+                std::memcpy(m_scratchpad + offset, m_rdram + physical, 16u);
+            sadrReg = (offset + 16u) & (PS2_SCRATCHPAD_SIZE - 16u);
+        }
+    };
+
+    // Data left over from a tag before (QWC not 0 when started).
+    if ((qwcReg & 0xFFFFu) != 0u)
+    {
+        copyToScratchpad(madrReg & 0x7FFFFFF0u, qwcReg & 0xFFFFu);
+        madrReg += (qwcReg & 0xFFFFu) * 16u;
+        qwcReg = 0u;
+    }
+
+    for (uint32_t tags = 0; tags < 0x100000u; ++tags)
+    {
+        const uint32_t tadr = tadrReg & 0x7FFFFFF0u;
+        uint32_t tag[4] = {};
+        uint32_t physical = PS2_RAM_SIZE;
+        try
+        {
+            physical = translateAddress(tadr);
+        }
+        catch (const std::exception &)
+        {
+        }
+        if (physical + 16u > PS2_RAM_SIZE)
+            break;
+        std::memcpy(tag, m_rdram + physical, sizeof(tag));
+        const uint32_t qwc = tag[0] & 0xFFFFu;
+        const uint32_t id = (tag[0] >> 28) & 0x7u;
+        const uint32_t addr = tag[1] & 0x7FFFFFF0u;
+        chcrReg = (chcrReg & 0xFFFFu) | (tag[0] & 0xFFFF0000u);
+        bool end = false;
+        uint32_t dataAt = tadr + 16u;
+        switch (id)
+        {
+        case 0: // refe
+            dataAt = addr;
+            tadrReg = tadr + 16u;
+            end = true;
+            break;
+        case 1: // cnt
+            tadrReg = tadr + 16u + qwc * 16u;
+            break;
+        case 2: // next
+            tadrReg = addr;
+            break;
+        case 3: // ref
+        case 4: // refs
+            dataAt = addr;
+            tadrReg = tadr + 16u;
+            break;
+        case 5: // call
+            if (depth < 2u)
+                stack[depth++] = tadr + 16u + qwc * 16u;
+            tadrReg = addr;
+            break;
+        case 6: // ret
+            if (depth > 0u)
+                tadrReg = stack[--depth];
+            else
+                end = true;
+            break;
+        default: // end
+            end = true;
+            break;
+        }
+        copyToScratchpad(dataAt, qwc);
+        madrReg = dataAt + qwc * 16u;
+        if ((tag[0] & 0x80000000u) != 0u && (chcr & 0x80u) != 0u)
+            end = true;
+        if (end)
+            break;
+    }
+
+    m_ioRegisters[kChannel + 0x40u] = stack[0];
+    m_ioRegisters[kChannel + 0x50u] = stack[1];
+    chcrReg = (chcrReg & ~0x30u) | (depth << 4u);
+    qwcReg = 0u;
+    completeDmacChannel(kChannel, 9u);
     return true;
 }
 
@@ -2920,6 +3035,13 @@ void PS2Memory::serviceIpu()
     };
     const auto guestPointer = [this](uint32_t address, uint32_t bytes) -> uint8_t *
     {
+        // A DMA address with bit 31 set is a scratchpad offset (D3_MADR,
+        // D4_MADR): libmpeg has BDEC write its macroblocks there.
+        if ((address & 0x80000000u) != 0u)
+        {
+            const uint32_t offset = address & (PS2_SCRATCHPAD_SIZE - 16u);
+            return bytes <= PS2_SCRATCHPAD_SIZE - offset ? m_scratchpad + offset : nullptr;
+        }
         const bool scratch = isScratchpad(address);
         const uint32_t physical = translateAddress(address);
         uint8_t *base = scratch ? m_scratchpad : m_rdram;

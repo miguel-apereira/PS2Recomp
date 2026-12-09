@@ -516,6 +516,7 @@ public:
     [[nodiscard]] uint64_t cyclesUntilEeTimerEvent() const noexcept;
     void clearGifFifoCount() noexcept;
     bool tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr);
+    bool processToScratchpadChain(uint32_t chcr);
     void completeDmacChannel(uint32_t channelBase, uint32_t cause);
     void queueCompletedDmacCause(uint32_t cause);
 };
