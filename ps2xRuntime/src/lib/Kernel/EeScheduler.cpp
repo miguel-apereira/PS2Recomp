@@ -153,7 +153,12 @@ namespace
     constexpr uint32_t WEF_OR = 0x01u;
     constexpr uint32_t WEF_CLEAR = 0x10u;
     constexpr uint32_t WEF_CLEAR_ALL = 0x20u;
-    constexpr auto kVBlankPeriod = std::chrono::microseconds(16667);
+    // NTSC by default; PAL (ps2SetVideoPal) has 50 VBlanks a second.
+    std::atomic<bool> g_videoPal{false};
+    std::chrono::microseconds vblankPeriod()
+    {
+        return std::chrono::microseconds(g_videoPal.load(std::memory_order_relaxed) ? 20000 : 16667);
+    }
     constexpr auto kVBlankDuration = std::chrono::microseconds(500);
     // With VBlank catch-up, a host that falls further behind than this (a
     // stall, a debugger break) drops the backlog instead of firing it.
@@ -175,7 +180,10 @@ namespace
         return std::chrono::seconds(wholeSeconds) + std::chrono::nanoseconds(remainingNanoseconds);
     }
 
-    constexpr uint64_t kVBlankPeriodCycles = microsecondsToEeCycles(16667u);
+    uint64_t vblankPeriodCycles()
+    {
+        return microsecondsToEeCycles(static_cast<uint64_t>(vblankPeriod().count()));
+    }
     constexpr uint64_t kVBlankDurationCycles = microsecondsToEeCycles(500u);
     constexpr uint64_t kAlarmTickCycles = microsecondsToEeCycles(kAlarmTickMicroseconds);
     // With VBlank catch-up, the guest gets at least an eighth of a PS2
@@ -183,11 +191,11 @@ namespace
     // most eight times as fast as normal and the guest keeps working between
     // them. In PS2 cycles: charged as guestCycles() of it, the same work at
     // any overclock (at 400% the clock moves 1/4 as much for it).
-    constexpr uint64_t kMinVBlankCatchUpCycles = kVBlankPeriodCycles / 8u;
+    uint64_t minVBlankCatchUpCycles() { return vblankPeriodCycles() / 8u; }
     // A VBlank already a whole frame late in host time needs only a quarter
     // of that: a host whose EE does less than an eighth of a PS2 frame's
     // work per frame still gets its VBlanks on time instead of slow motion.
-    constexpr uint64_t kMinLateVBlankCatchUpCycles = kMinVBlankCatchUpCycles / 4u;
+    uint64_t minLateVBlankCatchUpCycles() { return minVBlankCatchUpCycles() / 4u; }
     // A pass through processPendingEvents with nothing flagged checks the
     // deadlines (and reads the host clock for VBlanks whose host time has
     // passed) only once this many EE cycles have gone by since the last
@@ -400,8 +408,8 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     main.status = EeThreadStatus::Ready;
     m_threads.emplace(main.id, std::move(main));
     m_readyQueues[0].push_back(kMainThreadId);
-    scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
-                  std::chrono::steady_clock::now() + kVBlankPeriod,
+    scheduleEvent(m_eeCycle + vblankPeriodCycles(),
+                  std::chrono::steady_clock::now() + vblankPeriod(),
                   EeEvent{EeEventType::VBlankStart, 0, 0});
     publishSnapshot();
 }
@@ -2374,10 +2382,10 @@ void EeScheduler::processDueDeadlines()
                 // guest code mid-work (timeouts, COP0 Count, the IOP) sees
                 // continuous time.
                 const uint64_t earliest =
-                    m_lastVBlankStartCycle + guestCycles(static_cast<uint32_t>(kMinVBlankCatchUpCycles));
+                    m_lastVBlankStartCycle + guestCycles(static_cast<uint32_t>(minVBlankCatchUpCycles()));
                 const uint64_t earliestLate =
-                    m_lastVBlankStartCycle + guestCycles(static_cast<uint32_t>(kMinLateVBlankCatchUpCycles));
-                static const auto kFrame = eeCyclesToHostDuration(kVBlankPeriodCycles);
+                    m_lastVBlankStartCycle + guestCycles(static_cast<uint32_t>(minLateVBlankCatchUpCycles()));
+                const auto kFrame = eeCyclesToHostDuration(vblankPeriodCycles());
                 bool lowered = false;
                 for (ScheduledEvent &item : m_deadlines)
                 {
@@ -2502,7 +2510,7 @@ void EeScheduler::processDueDeadlines()
                 }
                 m_lastVBlankStartCycle = m_eeCycle;
                 // The game speed scales the VBlank's host time (setSpeed).
-                std::chrono::nanoseconds period = kVBlankPeriod;
+                std::chrono::nanoseconds period = vblankPeriod();
                 std::chrono::nanoseconds duration = kVBlankDuration;
                 if (speed <= 0.0f)
                 {
@@ -2542,7 +2550,7 @@ void EeScheduler::processDueDeadlines()
                 {
                     nextHostDeadline = alignToDisplay(nextHostDeadline, period);
                 }
-                scheduleEvent(vblankCycle + kVBlankPeriodCycles,
+                scheduleEvent(vblankCycle + vblankPeriodCycles(),
                               nextHostDeadline,
                               EeEvent{EeEventType::VBlankStart, 0, 0});
             }
@@ -2883,4 +2891,14 @@ void EeScheduler::publishIdleDebugContext()
     {
         publishDebugContext(selected->activeContext());
     }
+}
+
+void ps2SetVideoPal(bool pal) noexcept
+{
+    g_videoPal.store(pal, std::memory_order_relaxed);
+}
+
+bool ps2VideoPal() noexcept
+{
+    return g_videoPal.load(std::memory_order_relaxed);
 }

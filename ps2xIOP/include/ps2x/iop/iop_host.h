@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ps2x/iop/iop_spu2.h"
 #include "ps2x/iop/iop_types.h"
 
 #include <array>
@@ -129,6 +130,9 @@ namespace ps2x::iop
             (void)packetSize;
             return false;
         }
+
+        // The host's SPU2, if it has one (see IopSpu2).
+        virtual IopSpu2 *spu2() { return nullptr; }
 
         virtual void log(LogLevel level, std::string_view message) = 0;
     };

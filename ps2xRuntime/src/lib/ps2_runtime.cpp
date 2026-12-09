@@ -2926,3 +2926,12 @@ namespace ps2_guest
         runtime->vu0StartMicroProgram(rdram, ctx, address);
     }
 }
+
+void PS2Runtime::setIopSpu2(ps2x::iop::IopSpu2 *spu2)
+{
+    if (m_iopHost)
+    {
+        auto scope = m_iopHost->enterCall(nullptr, m_memory.getRDRAM());
+        m_iopHost->setSpu2(spu2);
+    }
+}

@@ -1,5 +1,6 @@
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_address.h"
+#include "runtime/ee_scheduler.h"
 #include "runtime/gs/gs_frontend.h"
 #include "ps2_log.h"
 #include <atomic>
@@ -169,6 +170,11 @@ namespace
         576000ull,
         15734ull,
     };
+    // HBlank is 15625 Hz in PAL (ps2SetVideoPal).
+    inline uint64_t eeTimerClockHz(uint32_t clks)
+    {
+        return clks == 3u && ps2VideoPal() ? 15625ull : kEeTimerClockHz[clks];
+    }
 
     inline bool decodeEeTimerRegister(uint32_t address, size_t &timerIndex, uint32_t &offset)
     {
@@ -450,7 +456,7 @@ uint32_t PS2Memory::stepEeTimers(uint64_t eeCycles) noexcept
             continue;
         }
 
-        const uint64_t clockHz = kEeTimerClockHz[timer.mode & kEeTimerModeClksMask];
+        const uint64_t clockHz = eeTimerClockHz(timer.mode & kEeTimerModeClksMask);
         const uint64_t wholeSeconds = eeCycles / kEeClockHz;
         const uint64_t remainingCycles = eeCycles % kEeClockHz;
         const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
@@ -538,7 +544,7 @@ uint64_t PS2Memory::cyclesUntilEeTimerEvent() const noexcept
             continue;
         }
 
-        const uint64_t clockHz = kEeTimerClockHz[timer.mode & kEeTimerModeClksMask];
+        const uint64_t clockHz = eeTimerClockHz(timer.mode & kEeTimerModeClksMask);
         const uint64_t numerator = eventTicks * kEeClockHz - timer.clockRemainder;
         const uint64_t cycles = (numerator + clockHz - 1u) / clockHz;
         nearest = std::min(nearest, std::max<uint64_t>(1u, cycles));

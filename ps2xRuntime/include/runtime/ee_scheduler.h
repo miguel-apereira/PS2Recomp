@@ -259,6 +259,11 @@ struct EeThreadCreateParams
     uint32_t option = 0;
 };
 
+// The video standard the VBlanks follow: NTSC (60 a second, the default) or
+// PAL (50). Set before the guest starts. The EE timers' HBlank clock follows.
+void ps2SetVideoPal(bool pal) noexcept;
+bool ps2VideoPal() noexcept;
+
 class EeScheduler
 {
 public:

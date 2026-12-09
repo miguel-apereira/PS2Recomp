@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/iop_spu2.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -68,6 +70,11 @@ namespace ps2x::iop::detail
         void setInterruptControl(uint32_t value) noexcept { m_interruptControl = value & 1u; }
 
         [[nodiscard]] std::optional<DmaStart> takeDmaStart() noexcept;
+
+        // A host SPU2 takes the chip's registers and its DMA channels.
+        void setSpu2(IopSpu2 *spu2) noexcept { m_spu2 = spu2; }
+        [[nodiscard]] IopSpu2 *spu2() const noexcept { return m_spu2; }
+        static constexpr uint32_t Spu2RegistersEnd = Spu2Base + 0x800u;
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
 
         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
@@ -87,5 +94,11 @@ namespace ps2x::iop::detail
         uint32_t m_interruptMask = 0;
         uint32_t m_interruptControl = 1;
         std::optional<DmaStart> m_dmaStart;
+        IopSpu2 *m_spu2 = nullptr;
+
+        [[nodiscard]] bool isSpu2Register(uint32_t phys) const noexcept
+        {
+            return m_spu2 && phys >= Spu2Base && phys < Spu2RegistersEnd;
+        }
     };
 }

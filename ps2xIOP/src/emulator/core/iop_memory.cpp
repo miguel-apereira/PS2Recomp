@@ -7,7 +7,9 @@ namespace ps2x::iop::detail
 {
     namespace
     {
+        constexpr uint32_t kDmaSpu0Madr = 0x1F8010C0u;
         constexpr uint32_t kDmaSpu0Chcr = 0x1F8010C8u;
+        constexpr uint32_t kDmaSpu1Madr = 0x1F801500u;
         constexpr uint32_t kDmaSpu1Chcr = 0x1F801508u;
         constexpr uint32_t kDmaStart = 1u << 24u;
         constexpr int kDmaSpu0Irq = 0x24;
@@ -51,6 +53,8 @@ namespace ps2x::iop::detail
             return m_ram[phys];
         if (phys >= ScratchBase && phys < ScratchBase + ScratchSize)
             return m_scratch[phys - ScratchBase];
+        if (isSpu2Register(phys))
+            return static_cast<uint8_t>(m_spu2->readRegister((phys & ~1u) - Spu2Base) >> ((phys & 1u) * 8u));
         const uint32_t value = readHardware32(phys & ~3u);
         return static_cast<uint8_t>(value >> ((phys & 3u) * 8u));
     }
@@ -64,6 +68,8 @@ namespace ps2x::iop::detail
             std::memcpy(&value, m_ram.data() + phys, sizeof(value));
             return value;
         }
+        if (isSpu2Register(phys) && (phys & 1u) == 0u)
+            return m_spu2->readRegister(phys - Spu2Base);
         return static_cast<uint16_t>(read8(address) | (static_cast<uint16_t>(read8(address + 1u)) << 8u));
     }
 
@@ -82,6 +88,9 @@ namespace ps2x::iop::detail
             std::memcpy(&value, m_scratch.data() + (phys - ScratchBase), sizeof(value));
             return value;
         }
+        if ((phys & 3u) == 0u && isSpu2Register(phys))
+            return m_spu2->readRegister(phys - Spu2Base) |
+                   (static_cast<uint32_t>(m_spu2->readRegister(phys + 2u - Spu2Base)) << 16u);
         if ((phys & 3u) == 0u && isHardwareAddress(phys))
             return readHardware32(phys);
 
@@ -105,6 +114,15 @@ namespace ps2x::iop::detail
             m_scratch[phys - ScratchBase] = value;
             return;
         }
+        if (isSpu2Register(phys))
+        {
+            const uint32_t half = phys & ~1u;
+            const uint32_t shift = (phys & 1u) * 8u;
+            const uint16_t current = m_spu2->readRegister(half - Spu2Base);
+            m_spu2->writeRegister(half - Spu2Base,
+                                  static_cast<uint16_t>((current & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift)));
+            return;
+        }
         const uint32_t aligned = phys & ~3u;
         uint32_t current = readHardware32(aligned);
         const uint32_t shift = (phys & 3u) * 8u;
@@ -119,6 +137,11 @@ namespace ps2x::iop::detail
         {
             std::memcpy(m_ram.data() + phys, &value, sizeof(value));
             markOwned(phys, sizeof(value));
+            return;
+        }
+        if (isSpu2Register(phys) && (phys & 1u) == 0u)
+        {
+            m_spu2->writeRegister(phys - Spu2Base, value);
             return;
         }
         write8(address, static_cast<uint8_t>(value));
@@ -137,6 +160,12 @@ namespace ps2x::iop::detail
         if ((phys & 3u) == 0u && phys >= ScratchBase && phys + 3u < ScratchBase + ScratchSize)
         {
             std::memcpy(m_scratch.data() + (phys - ScratchBase), &value, sizeof(value));
+            return;
+        }
+        if ((phys & 3u) == 0u && isSpu2Register(phys))
+        {
+            m_spu2->writeRegister(phys - Spu2Base, static_cast<uint16_t>(value));
+            m_spu2->writeRegister(phys + 2u - Spu2Base, static_cast<uint16_t>(value >> 16u));
             return;
         }
         if ((phys & 3u) == 0u)
@@ -213,6 +242,20 @@ namespace ps2x::iop::detail
 
     uint32_t IopMemory::readHardware32(uint32_t address) const
     {
+        // A host SPU2's AutoDMA transfer runs at the chip's rate: its channel
+        // shows busy, and MADR where it has got to.
+        if (m_spu2 && (address == kDmaSpu0Madr || address == kDmaSpu1Madr || address == kDmaSpu0Chcr ||
+                       address == kDmaSpu1Chcr))
+        {
+            const int core = address >= kDmaSpu1Madr ? 1 : 0;
+            if (m_spu2->transferActive(core))
+            {
+                if (address == kDmaSpu0Madr || address == kDmaSpu1Madr)
+                    return m_spu2->transferAddress(core);
+                const auto chcr = m_hardware.find(address);
+                return (chcr != m_hardware.end() ? chcr->second : 0u) | kDmaStart;
+            }
+        }
         const auto value = m_hardware.find(address);
         if (value != m_hardware.end())
             return value->second;
@@ -252,6 +295,19 @@ namespace ps2x::iop::detail
 
         const bool secondCore = address == kDmaSpu1Chcr;
         m_hardware[address] = value & ~kDmaStart;
+
+        if (m_spu2)
+        {
+            const uint32_t madrAddress = secondCore ? kDmaSpu1Madr : kDmaSpu0Madr;
+            const auto registerValue = [this](uint32_t at)
+            {
+                const auto found = m_hardware.find(at);
+                return found != m_hardware.end() ? found->second : 0u;
+            };
+            if (m_spu2->startTransfer(secondCore ? 1 : 0, registerValue(madrAddress), registerValue(madrAddress + 4u),
+                                      value, std::span<uint8_t>(m_ram)))
+                return; // AutoDMA: completedTransfers() ends it
+        }
 
         const uint32_t statusAddress = 0x1F900344u + (secondCore ? 0x400u : 0u);
         const uint32_t alignedStatus = statusAddress & ~3u;

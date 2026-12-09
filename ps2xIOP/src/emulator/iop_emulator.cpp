@@ -514,6 +514,21 @@ namespace ps2x::iop::detail
             servicingDmaInterrupts = false;
         }
 
+        // A host SPU2's AutoDMA transfers end at the chip's rate: their
+        // channel stops and raises its interrupt, as a DMA started now that
+        // ends at once.
+        void serviceSpu2()
+        {
+            IopSpu2 *spu2 = memory.spu2();
+            if (!spu2)
+                return;
+            const uint32_t completed = spu2->completedTransfers();
+            if ((completed & 1u) != 0u)
+                pendingDmaInterrupts.emplace(0x24, totalCycles);
+            if ((completed & 2u) != 0u)
+                pendingDmaInterrupts.emplace(0x28, totalCycles);
+        }
+
         void servicePendingGuestCallbacks()
         {
             if (servicingGuestCallbacks || pendingGuestCallbacks.empty())
@@ -560,8 +575,10 @@ namespace ps2x::iop::detail
             try
             {
                 const uint64_t target = totalCycles + cycles;
+                memory.setSpu2(host.spu2());
                 while (totalCycles < target)
                 {
+                    serviceSpu2();
                     servicePendingDmaInterrupts();
                     servicePendingGuestCallbacks();
                     timrman.serviceDue(totalCycles, *this);

@@ -57,6 +57,9 @@ public:
     uint32_t allocateGuest(uint32_t size, uint32_t alignment) override;
     void freeGuest(uint32_t address) override;
 
+    ps2x::iop::IopSpu2 *spu2() override { return m_spu2; }
+    void setSpu2(ps2x::iop::IopSpu2 *spu2) noexcept { m_spu2 = spu2; }
+
     void audioCommand(uint32_t sid,
                       uint32_t function,
                       ps2x::iop::GuestBuffer send,
@@ -93,6 +96,7 @@ private:
     bool guestRange(uint32_t address, size_t size, uint8_t *&begin) const;
 
     PS2Runtime &m_runtime;
+    ps2x::iop::IopSpu2 *m_spu2 = nullptr;
     std::recursive_mutex m_callMutex;
     R5900Context *m_activeContext = nullptr;
     uint8_t *m_activeRdram = nullptr;

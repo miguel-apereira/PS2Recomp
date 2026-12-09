@@ -41,6 +41,7 @@
 namespace ps2x::iop
 {
     class IopSubsystem;
+    class IopSpu2;
 }
 
 class PS2IopHostAdapter;
@@ -266,6 +267,8 @@ public:
 
     inline PS2Memory &memory() { return m_memory; }
     inline const PS2Memory &memory() const { return m_memory; }
+    // Hands the IOP a host SPU2 (null takes it back); see ps2x::iop::IopSpu2.
+    void setIopSpu2(ps2x::iop::IopSpu2 *spu2);
 
     inline GS &gs() { return m_gs; }
     inline const GS &gs() const { return m_gs; }
