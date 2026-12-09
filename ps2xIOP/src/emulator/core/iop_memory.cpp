@@ -34,7 +34,7 @@ namespace ps2x::iop::detail
         std::fill(m_scratch.begin(), m_scratch.end(), uint8_t{0});
         m_hardware.clear();
         m_allocations.clear();
-        m_heapCursor = HeapBase;
+        m_moduleEnd = 0x00010000u;
         m_interruptStatus = 0;
         m_interruptMask = 0;
         m_interruptControl = 1;
@@ -345,7 +345,7 @@ namespace ps2x::iop::detail
         if (fixed)
         {
             const uint32_t address = *fixed;
-            if (address < HeapBase || address + size > HeapLimit)
+            if (address < m_moduleEnd || address > HeapLimit || size > HeapLimit - address)
                 return 0u;
             for (const auto &block : m_allocations)
                 if (address < block.address + block.size && block.address < address + size)
@@ -355,28 +355,36 @@ namespace ps2x::iop::detail
             return address;
         }
 
-        uint32_t candidate = alignUp(m_heapCursor, alignment);
-        for (;;)
+        // The highest gap that fits, walking down from HeapLimit.
+        std::vector<Allocation> blocks = m_allocations;
+        std::sort(blocks.begin(), blocks.end(),
+                  [](const Allocation &a, const Allocation &b) { return a.address > b.address; });
+        uint32_t top = HeapLimit;
+        for (size_t i = 0; i <= blocks.size(); ++i)
         {
-            bool overlap = false;
-            for (const auto &block : m_allocations)
+            const uint32_t bottom = i < blocks.size() ? blocks[i].address + blocks[i].size : m_moduleEnd;
+            if (top >= size && top - size >= bottom)
             {
-                if (candidate < block.address + block.size && block.address < candidate + size)
+                const uint32_t candidate = (top - size) & ~(alignment - 1u);
+                if (candidate >= bottom)
                 {
-                    candidate = alignUp(block.address + block.size, alignment);
-                    overlap = true;
-                    break;
+                    m_allocations.push_back({candidate, size});
+                    markOwned(candidate, size);
+                    return candidate;
                 }
             }
-            if (!overlap)
-                break;
+            if (i < blocks.size())
+                top = std::min(top, blocks[i].address);
         }
-        if (candidate > HeapLimit || size > HeapLimit - candidate)
-            return 0u;
-        m_allocations.push_back({candidate, size});
-        markOwned(candidate, size);
-        m_heapCursor = std::max(m_heapCursor, candidate + size);
-        return candidate;
+        return 0u;
+    }
+
+    uint32_t IopMemory::lowestAllocation() const
+    {
+        uint32_t lowest = HeapLimit;
+        for (const auto &block : m_allocations)
+            lowest = std::min(lowest, block.address);
+        return lowest;
     }
 
     bool IopMemory::freeAllocation(uint32_t address)
@@ -395,7 +403,20 @@ namespace ps2x::iop::detail
 
     uint32_t IopMemory::maxFreeMemory() const
     {
-        return m_heapCursor < HeapLimit ? HeapLimit - m_heapCursor : 0u;
+        std::vector<Allocation> blocks = m_allocations;
+        std::sort(blocks.begin(), blocks.end(),
+                  [](const Allocation &a, const Allocation &b) { return a.address > b.address; });
+        uint32_t top = HeapLimit;
+        uint32_t largest = 0;
+        for (size_t i = 0; i <= blocks.size(); ++i)
+        {
+            const uint32_t bottom = i < blocks.size() ? blocks[i].address + blocks[i].size : m_moduleEnd;
+            if (top > bottom)
+                largest = std::max(largest, top - bottom);
+            if (i < blocks.size())
+                top = std::min(top, blocks[i].address);
+        }
+        return largest & ~15u;
     }
 
     std::optional<IopMemory::Allocation> IopMemory::allocationContaining(uint32_t address) const

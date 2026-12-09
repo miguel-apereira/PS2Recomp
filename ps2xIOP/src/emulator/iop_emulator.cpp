@@ -344,6 +344,16 @@ namespace ps2x::iop::detail
             if (iequals(call.library, "heaplib") && heaplib.dispatchImport(call.ordinal, cpu))
                 return ImportDisposition::Handled;
 
+            {
+                const uint32_t args[4] = {cpu.gpr[4], cpu.gpr[5], cpu.gpr[6], cpu.gpr[7]};
+                uint32_t result = 0;
+                if (host.hostImport(call.library, call.ordinal, args, result))
+                {
+                    setV0(result);
+                    return ImportDisposition::Handled;
+                }
+            }
+
             const uint32_t target = imports.resolve(call.library, call.ordinal, call.version);
             if (target != 0u)
             {

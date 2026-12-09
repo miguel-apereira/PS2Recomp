@@ -106,6 +106,13 @@ public:
     // sceSifLoadModule of an IRX with this file name (case-insensitive, any
     // directory) reports success without loading or running the module.
     void registerHostIopModule(std::string fileName);
+    // The exports of such a module, by library name (case-insensitive), for
+    // the IOP modules that still run interpreted: exports(ordinal, a0..a3,
+    // result) returns true and sets the return value for each it has.
+    // Runs on the IOP's thread.
+    using HostIopExports = std::function<bool(uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result)>;
+    void registerHostIopExports(std::string library, HostIopExports exports);
+    bool callHostIopExport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result);
     // Runs on every vertical blank.
     void addHostVBlankHandler(HostVBlankHandler handler);
     void runHostVBlankHandlers(uint8_t *rdram);
@@ -373,6 +380,7 @@ private:
     std::atomic<bool> m_guestFinished{false};
     std::unordered_map<uint32_t, HostRpcServer> m_hostRpcServers;
     std::vector<std::string> m_hostIopModules;
+    std::vector<std::pair<std::string, HostIopExports>> m_hostIopExports;
     std::vector<HostVBlankHandler> m_hostVBlankHandlers;
     int32_t m_nextHostIopModuleId = 0x1000;
     DebugUiCallback m_debugUiInitCallback = nullptr;

@@ -2,6 +2,7 @@
 
 #include "ps2x/iop/iop_spu2.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -60,6 +61,11 @@ namespace ps2x::iop::detail
         [[nodiscard]] uint32_t allocate(uint32_t size, uint32_t alignment = 16u, std::optional<uint32_t> fixed = std::nullopt);
         [[nodiscard]] bool freeAllocation(uint32_t address);
         [[nodiscard]] uint32_t maxFreeMemory() const;
+        // Modules load upwards from the bottom of RAM and allocations come
+        // from the top down (below HeapLimit), so both share the RAM between
+        // them as on the IOP, and freed blocks are reused.
+        void setModuleEnd(uint32_t end) { m_moduleEnd = std::max(m_moduleEnd, end); }
+        [[nodiscard]] uint32_t lowestAllocation() const;
         [[nodiscard]] std::optional<Allocation> allocationContaining(uint32_t address) const;
 
         [[nodiscard]] uint32_t interruptStatus() const noexcept { return m_interruptStatus; }
@@ -89,7 +95,7 @@ namespace ps2x::iop::detail
         std::vector<uint8_t> m_scratch;
         std::unordered_map<uint32_t, uint32_t> m_hardware;
         std::vector<Allocation> m_allocations;
-        uint32_t m_heapCursor = HeapBase;
+        uint32_t m_moduleEnd = 0x00010000u;
         uint32_t m_interruptStatus = 0;
         uint32_t m_interruptMask = 0;
         uint32_t m_interruptControl = 1;

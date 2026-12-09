@@ -58,6 +58,7 @@ public:
     void freeGuest(uint32_t address) override;
 
     ps2x::iop::IopSpu2 *spu2() override { return m_spu2; }
+    bool hostImport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result) override;
     void setSpu2(ps2x::iop::IopSpu2 *spu2) noexcept { m_spu2 = spu2; }
 
     void audioCommand(uint32_t sid,

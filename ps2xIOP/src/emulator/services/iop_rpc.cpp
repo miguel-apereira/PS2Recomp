@@ -6,9 +6,12 @@
 #include "ps2x/iop/iop_host.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <array>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace ps2x::iop::detail
@@ -281,6 +284,34 @@ namespace ps2x::iop::detail
             return result;
 
         RpcServer &server = serverIt->second;
+        // PS2X_IOP_RPC_TRACE=N logs the first N calls to interpreted servers.
+        static long traceLeft = []
+        {
+            const char *value = std::getenv("PS2X_IOP_RPC_TRACE");
+            return value ? std::strtol(value, nullptr, 0) : 0L;
+        }();
+        if (traceLeft > 0)
+        {
+            --traceLeft;
+            char line[160];
+            std::snprintf(line, sizeof(line), "[IOP RPC] sid=0x%X function=0x%X send=%u receive=%u", request.sid,
+                          request.function, request.send.size, request.receive.size);
+            std::string text = line;
+            uint8_t head[96] = {};
+            const uint32_t shown = std::min<uint32_t>(request.send.size, sizeof(head));
+            if (shown && m_host.readGuest(request.send.address, head, shown))
+            {
+                text += " :";
+                for (uint32_t i = 0; i + 4 <= shown; i += 4)
+                {
+                    uint32_t word = 0;
+                    std::memcpy(&word, head + i, 4);
+                    std::snprintf(line, sizeof(line), " %08X", word);
+                    text += line;
+                }
+            }
+            m_host.log(LogLevel::Info, text);
+        }
         if (request.send.size != 0u && server.buffer != 0u)
         {
             const uint32_t copySize = std::min<uint32_t>(request.send.size, IopMemory::RamSize - std::min(server.buffer, IopMemory::RamSize));

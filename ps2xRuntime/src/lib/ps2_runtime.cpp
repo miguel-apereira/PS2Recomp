@@ -1,4 +1,5 @@
 #include "ps2_runtime.h"
+#include <cctype>
 #include "ps2_host_files.h"
 #include "ps2_log.h"
 #include "ps2_stubs.h"
@@ -653,6 +654,26 @@ const PS2Runtime::HostRpcServer *PS2Runtime::findHostRpcServer(uint32_t sid) con
 void PS2Runtime::registerHostIopModule(std::string fileName)
 {
     m_hostIopModules.push_back(iopModuleFileName(fileName));
+}
+
+void PS2Runtime::registerHostIopExports(std::string library, HostIopExports exports)
+{
+    m_hostIopExports.emplace_back(std::move(library), std::move(exports));
+}
+
+bool PS2Runtime::callHostIopExport(std::string_view library, uint32_t ordinal, const uint32_t (&args)[4], uint32_t &result)
+{
+    for (const auto &[name, exports] : m_hostIopExports)
+    {
+        if (name.size() != library.size())
+            continue;
+        bool same = true;
+        for (size_t i = 0; i < name.size() && same; ++i)
+            same = std::tolower(static_cast<unsigned char>(name[i])) == std::tolower(static_cast<unsigned char>(library[i]));
+        if (same && exports(ordinal, args, result))
+            return true;
+    }
+    return false;
 }
 
 void PS2Runtime::addHostVBlankHandler(HostVBlankHandler handler)
