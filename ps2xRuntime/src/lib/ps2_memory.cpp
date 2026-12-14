@@ -1949,12 +1949,23 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
         }
     };
 
-    // Data left over from a tag before (QWC not 0 when started).
+    // Data left over from a tag before (QWC not 0 when started). That tag is
+    // still in CHCR's upper half: after an end or refe tag, or a tag IRQ with
+    // CHCR.TIE, the transfer is over once its data has gone, and no tag is
+    // read. A game that sets MADR and QWC and only ORs STR into a CHCR that
+    // libmpeg left in chain mode depends on it: reading on from TADR would
+    // run whatever lies there now and spill it over the scratchpad.
     if ((qwcReg & 0xFFFFu) != 0u)
     {
         copyToScratchpad(madrReg & 0x7FFFFFF0u, qwcReg & 0xFFFFu);
         madrReg += (qwcReg & 0xFFFFu) * 16u;
         qwcReg = 0u;
+        const uint32_t lastId = (chcr >> 28) & 0x7u;
+        if (lastId == 0u || lastId == 7u || ((chcr & 0x80000000u) != 0u && (chcr & 0x80u) != 0u))
+        {
+            completeDmacChannel(kChannel, 9u);
+            return true;
+        }
     }
 
     for (uint32_t tags = 0; tags < 0x100000u; ++tags)
