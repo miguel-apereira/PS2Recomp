@@ -1,4 +1,5 @@
 #include "runtime/ee_scheduler.h"
+#include "runtime/checkpoint_hold.h"
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -735,9 +736,57 @@ void EeScheduler::postEvent(EeEvent event)
     m_eventCv.notify_one();
 }
 
+namespace
+{
+// CheckpointHold: how many live, the EE cycle the first began at, whether a
+// checkpoint is waiting for them.
+int g_checkpointHolds = 0;
+uint64_t g_checkpointHoldStart = 0;
+bool g_checkpointHeld = false;
+std::atomic<uint64_t> g_checkpointsHeld{0};
+} // namespace
+
+CheckpointHold::CheckpointHold(EeScheduler &scheduler) noexcept : m_scheduler(scheduler)
+{
+    if (g_checkpointHolds++ == 0)
+    {
+        g_checkpointHoldStart = scheduler.eeCycle();
+        g_checkpointHeld = false;
+    }
+}
+
+CheckpointHold::~CheckpointHold()
+{
+    if (--g_checkpointHolds == 0 && g_checkpointHeld)
+    {
+        g_checkpointHeld = false;
+        m_scheduler.raiseCheckpoint();
+    }
+}
+
+uint64_t CheckpointHold::held() noexcept
+{
+    return g_checkpointsHeld.load(std::memory_order_relaxed);
+}
+
 bool EeScheduler::checkpointSlow() noexcept
 {
     flushAccounting();
+    if (g_checkpointHolds > 0 && m_eeCycle - g_checkpointHoldStart < CheckpointHold::kMostCycles &&
+        !m_stopRequested.load(std::memory_order_acquire))
+    {
+        // Every time at most a stride on: what is due is found at the end.
+        const uint64_t deadline = m_nextDeadlineCycle.load(std::memory_order_acquire);
+        if (!g_checkpointHeld &&
+            (m_checkpointPending.load(std::memory_order_acquire) || (deadline != 0u && m_eeCycle >= deadline) ||
+             m_eeCycle >= m_sliceEndCycle))
+        {
+            g_checkpointHeld = true;
+            g_checkpointsHeld.fetch_add(1, std::memory_order_relaxed);
+        }
+        m_fastUntil.store(m_eeCycle + kAccountStrideCycles, std::memory_order_seq_cst);
+        return false;
+    }
     if (m_checkpointPending.load(std::memory_order_acquire) || m_stopRequested.load(std::memory_order_acquire))
     {
         return true;
