@@ -1387,6 +1387,7 @@ PS2Runtime::MissingFunctionPolicy PS2Runtime::missingFunctionPolicy() const
 void PS2Runtime::resetMissingFunctionReportOnce()
 {
     m_missingFunctionReported.store(false, std::memory_order_release);
+    m_missingFunctionSourceCount = 0;
 }
 
 void PS2Runtime::reportMissingFunction(uint8_t *rdram,
@@ -1397,7 +1398,18 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
                                        const char *debugName)
 {
     const MissingFunctionPolicy policy = missingFunctionPolicy();
-    const bool firstReport = !m_missingFunctionReported.exchange(true, std::memory_order_acq_rel);
+    const bool first = !m_missingFunctionReported.exchange(true, std::memory_order_acq_rel);
+    // With a sink, every new place that jumps wrong is reported, up to a few:
+    // a build that skips such calls goes on, and a later one may be another fault.
+    bool firstReport = first;
+    if (m_missingFunctionSink)
+    {
+        const auto known = m_missingFunctionSources.begin() + static_cast<std::ptrdiff_t>(m_missingFunctionSourceCount);
+        firstReport = m_missingFunctionSourceCount < m_missingFunctionSources.size() &&
+                      std::find(m_missingFunctionSources.begin(), known, sourcePc) == known;
+        if (firstReport)
+            m_missingFunctionSources[m_missingFunctionSourceCount++] = sourcePc;
+    }
 
     const uint32_t pc = ctx->pc;
     const uint32_t ra = static_cast<uint32_t>(_mm_extract_epi32(ctx->r[31], 0));
@@ -1519,14 +1531,35 @@ void PS2Runtime::reportMissingFunction(uint8_t *rdram,
             << " vtbl[c]=0x" << vtableSlotC
             << " codeRegion=" << (m_memory.isCodeAddress(targetPc) ? "yes" : "no")
             << " policy=" << static_cast<uint32_t>(policy)
-            << " trace=" << formatDispatchHistory()
-            << std::dec;
+            << " trace=" << formatDispatchHistory();
+        // The words on the stack that are the address after a call: who called
+        // whom, the latest first (old ones that were never cleared among them).
+        oss << " stack=";
+        for (uint32_t at = sp, shown = 0; at - sp < 0x1000u && shown < 24u; at += 4u)
+        {
+            uint32_t word = 0u;
+            uint32_t call = 0u;
+            if (!readGuestU32At(at, word))
+                break;
+            if (word < 0x100010u || (word & 3u) != 0u || !m_memory.isCodeAddress(word) ||
+                !readGuestU32At(word - 8u, call))
+                continue;
+            const bool isJal = (call >> 26) == 3u;
+            const bool isJalr = (call >> 26) == 0u && (call & 0x3Fu) == 9u;
+            if (!isJal && !isJalr)
+                continue;
+            oss << (shown ? "," : "") << "0x" << word;
+            ++shown;
+        }
+        oss << std::dec;
 
         static std::mutex s_missingFunctionLogMutex;
         {
             std::lock_guard<std::mutex> lock(s_missingFunctionLogMutex);
             std::cerr << oss.str() << std::endl;
         }
+        if (m_missingFunctionSink)
+            m_missingFunctionSink(oss.str());
     }
 
     if (firstReport && policy == MissingFunctionPolicy::BreakOnce)

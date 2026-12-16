@@ -181,6 +181,11 @@ public:
     void setMissingFunctionPolicy(MissingFunctionPolicy policy);
     MissingFunctionPolicy missingFunctionPolicy() const;
     void resetMissingFunctionReportOnce();
+    // Where the report of a jump to code that is not there goes besides
+    // stderr (the host's log). Called on the guest thread, for the first few
+    // places that make such a jump. Set before the guest starts.
+    using MissingFunctionSink = void (*)(const std::string &report);
+    void setMissingFunctionSink(MissingFunctionSink sink) { m_missingFunctionSink = sink; }
 
     static const IoPaths &getIoPaths();
     static void setIoPaths(const IoPaths &paths);
@@ -377,6 +382,10 @@ private:
 
     std::atomic<uint32_t> m_missingFunctionPolicy{static_cast<uint32_t>(MissingFunctionPolicy::ContinueToTarget)};
     std::atomic<bool> m_missingFunctionReported{false};
+    MissingFunctionSink m_missingFunctionSink = nullptr;
+    // The places reported so far (the guest's threads run one at a time).
+    std::array<uint32_t, 8> m_missingFunctionSources{};
+    size_t m_missingFunctionSourceCount = 0;
     std::atomic<bool> m_stopRequested{false};
     std::thread m_guestThread;
     std::atomic<bool> m_guestFinished{false};
