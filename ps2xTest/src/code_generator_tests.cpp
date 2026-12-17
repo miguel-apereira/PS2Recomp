@@ -1386,6 +1386,8 @@ void register_code_generator_tests()
                 {"PEXCH", MMI_MMI3, MMI3_PEXCH},
                 {"PCPYH", MMI_MMI3, MMI3_PCPYH},
                 {"PEXCW", MMI_MMI3, MMI3_PEXCW},
+                {"PABSW", MMI_MMI1, MMI1_PABSW},
+                {"PABSH", MMI_MMI1, MMI1_PABSH},
             };
 
             for (const UnaryMmiCase &item : cases)
@@ -1404,6 +1406,25 @@ void register_code_generator_tests()
                          std::string(item.name) + " should read its source from rt");
                 t.IsTrue(out.find("GPR_VEC(ctx, 4)") == std::string::npos,
                          std::string(item.name) + " should not read its source from rs");
+            }
+        });
+
+        tc.Run("Variable MMI shifts shift rt by rs", [](TestCase &t) {
+            CodeGenerator gen({}, {});
+            const std::pair<uint8_t, uint8_t> cases[] = {
+                {MMI_MMI2, MMI2_PSLLVW}, {MMI_MMI2, MMI2_PSRLVW}, {MMI_MMI3, MMI3_PSRAVW}};
+            for (const auto &[function, subfunction] : cases)
+            {
+                Instruction inst{};
+                inst.isMMI = true;
+                inst.opcode = OPCODE_MMI;
+                inst.function = function;
+                inst.sa = subfunction;
+                inst.rd = 3;
+                inst.rs = 4;
+                inst.rt = 5;
+                const std::string out = gen.translateInstruction(inst);
+                t.IsTrue(out.find("(GPR_VEC(ctx, 5), GPR_VEC(ctx, 4))") != std::string::npos, out);
             }
         });
 

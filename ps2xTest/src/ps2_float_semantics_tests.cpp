@@ -197,6 +197,20 @@ void register_ps2_float_semantics_tests()
             t.Equals(bitsOf(FPU_DIV_S(6.0f, 3.0f)), bitsOf(2.0f), "ordinary division should be unchanged");
         });
 
+        tc.Run("PABSW and PSRLVW by 0 give the absolute value, as compilers write abs()", [](TestCase &t)
+        {
+            alignas(16) int64_t out[2];
+            const __m128i value = _mm_setr_epi32(-1227104, 7, -5, 9);
+            _mm_store_si128(reinterpret_cast<__m128i *>(out), PS2_PSRLVW(PS2_PABSW(value), _mm_setzero_si128()));
+            t.IsTrue(out[0] == 1227104 && out[1] == 5, "abs of words 0 and 2, sign-extended");
+            const __m128i bits = _mm_setr_epi32(INT32_MIN, 0, 1, 0);
+            const __m128i by = _mm_setr_epi32(0, 9, 31, 9);
+            _mm_store_si128(reinterpret_cast<__m128i *>(out), PS2_PSLLVW(bits, by));
+            t.IsTrue(out[0] == INT32_MIN && out[1] == INT32_MIN, "PSLLVW sign-extends");
+            _mm_store_si128(reinterpret_cast<__m128i *>(out), PS2_PSRAVW(PS2_PSLLVW(bits, by), by));
+            t.IsTrue(out[0] == INT32_MIN && out[1] == -1, "PSRAVW keeps the sign");
+        });
+
         tc.Run("PEXEW swaps words 0 and 2, PROT3W rotates words 0-2", [](TestCase &t)
         {
             alignas(16) uint32_t out[4];
