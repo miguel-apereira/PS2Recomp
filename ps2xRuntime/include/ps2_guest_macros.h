@@ -924,47 +924,27 @@ inline __m128i ps2_ppacb(__m128i rs, __m128i rt)
 #define PS2_PSRLVW(a, b) _mm_custom_srlv_epi32((__m128i)(a), (__m128i)(b))
 #define PS2_PSRAVW(a, b) _mm_custom_srav_epi32((__m128i)(a), (__m128i)(b))
 
+// PSLLVW, PSRLVW and PSRAVW (rt, rs): words 0 and 2 of rt shifted by those of
+// rs, each result sign-extended to its doubleword.
 inline __m128i _mm_custom_sllv_epi32(__m128i a, __m128i count)
 {
-    alignas(16) int32_t a_arr[4];
-    alignas(16) int32_t count_arr[4];
-    alignas(16) int32_t result[4];
-
-    std::memcpy(a_arr, &a, sizeof(a));
-    std::memcpy(count_arr, &count, sizeof(count));
-
-    for (int i = 0; i < 4; i++)
-    {
-        result[i] = a_arr[i] << (count_arr[i] & 0x1F);
-    }
-
-    __m128i out;
-    std::memcpy(&out, result, sizeof(out));
-    return out;
+    const uint32_t lo = static_cast<uint32_t>(_mm_extract_epi32(a, 0)) << (_mm_extract_epi32(count, 0) & 0x1F);
+    const uint32_t hi = static_cast<uint32_t>(_mm_extract_epi32(a, 2)) << (_mm_extract_epi32(count, 2) & 0x1F);
+    return _mm_set_epi64x(static_cast<int32_t>(hi), static_cast<int32_t>(lo));
 }
 
 inline __m128i _mm_custom_srlv_epi32(__m128i a, __m128i count)
 {
-    int32_t a_arr[4], count_arr[4], result[4];
-    _mm_storeu_si128((__m128i *)a_arr, a);
-    _mm_storeu_si128((__m128i *)count_arr, count);
-    for (int i = 0; i < 4; i++)
-    {
-        result[i] = (uint32_t)a_arr[i] >> (count_arr[i] & 0x1F);
-    }
-    return _mm_loadu_si128((__m128i *)result);
+    const uint32_t lo = static_cast<uint32_t>(_mm_extract_epi32(a, 0)) >> (_mm_extract_epi32(count, 0) & 0x1F);
+    const uint32_t hi = static_cast<uint32_t>(_mm_extract_epi32(a, 2)) >> (_mm_extract_epi32(count, 2) & 0x1F);
+    return _mm_set_epi64x(static_cast<int32_t>(hi), static_cast<int32_t>(lo));
 }
 
 inline __m128i _mm_custom_srav_epi32(__m128i a, __m128i count)
 {
-    int32_t a_arr[4], count_arr[4], result[4];
-    _mm_storeu_si128((__m128i *)a_arr, a);
-    _mm_storeu_si128((__m128i *)count_arr, count);
-    for (int i = 0; i < 4; i++)
-    {
-        result[i] = a_arr[i] >> (count_arr[i] & 0x1F);
-    }
-    return _mm_loadu_si128((__m128i *)result);
+    const int32_t lo = _mm_extract_epi32(a, 0) >> (_mm_extract_epi32(count, 0) & 0x1F);
+    const int32_t hi = _mm_extract_epi32(a, 2) >> (_mm_extract_epi32(count, 2) & 0x1F);
+    return _mm_set_epi64x(hi, lo);
 }
 
 // PMFHL function implementations
