@@ -57,6 +57,7 @@ namespace ps2recomp
         void setResumeEntryTargets(const std::unordered_map<uint32_t, std::vector<uint32_t>> &resumeTargetsByOwner);
         void setEmitInstructionComments(bool emitInstructionComments);
         void setLocalFunctionDeclarations(bool enabled);
+        void setSkipUnreadVu0Flags(bool enabled);
         // "ns::Name" -> "namespace ns { void Name(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime); }"
         static std::string runtimeHandlerDeclaration(const std::string &qualifiedName);
         void setReporter(RecompilerReporter *reporter);
@@ -79,6 +80,10 @@ namespace ps2recomp
         // instead of including ps2_recompiled_functions.h, so adding or
         // renaming a function does not invalidate every generated file.
         bool m_localFunctionDeclarations = false;
+        // Leave out VU0 flags that nothing can read (RecompilerConfig::skipUnreadVu0Flags).
+        bool m_skipUnreadVu0Flags = false;
+        // The FMAC instructions of the function being generated whose flags are left out, by address.
+        std::unordered_set<uint32_t> m_unreadVu0Flags;
         // Functions the function being generated calls by name.
         std::set<std::string> m_referencedFunctionNames;
         // Runtime handlers it calls, qualified ("ps2_syscalls::FlushCache").

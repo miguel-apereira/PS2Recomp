@@ -192,6 +192,12 @@ namespace ps2recomp
         // (instead of including the header that lists every function), and
         // .cpp/.h files left over from an earlier run are deleted.
         bool incrementalOutput = false;
+        // Leave out the MAC and status flags of a VU0 macro FMAC instruction when the next one replaces them
+        // before anything can read them (FunctionEmitter). The sticky bits of the status register (6 to 9)
+        // then miss what those instructions would have added, so this is only for a game in which nothing
+        // reads them: no CFC2 of vi16 that looks at those bits, and no FSAND, FSEQ or FSOR on them in a VU0
+        // microprogram.
+        bool skipUnreadVu0Flags = false;
         std::vector<std::string> skipFunctions;
         std::unordered_map<uint32_t, std::string> patches;
         std::vector<std::string> stubImplementations;

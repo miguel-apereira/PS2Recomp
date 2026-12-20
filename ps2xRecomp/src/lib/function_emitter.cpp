@@ -4,6 +4,7 @@
 #include "ps2recomp/instructions.h"
 #include "ps2recomp/r5900_decoder.h"
 #include "ps2recomp/recompiler_reporter.h"
+#include "ps2recomp/Translators/vu_translator.h"
 #include "ps2recomp/types.h"
 
 #include <algorithm>
@@ -23,6 +24,87 @@ namespace ps2recomp
             inst.opcode = OPCODE_SPECIAL;
             inst.function = SPECIAL_SLL;
             return inst;
+        }
+
+        // Whether an instruction can do nothing with VU0's MAC and status flags but leave them where they are:
+        // it only computes or moves data, and control goes on to the instruction after it. Everything else
+        // (a branch, jump or call, a syscall, a trap, COP0, an opcode not listed) counts as a possible reader.
+        // COP2 is decided by VuTranslator::flagUse.
+        bool keepsVu0Flags(const Instruction &inst)
+        {
+            if (inst.hasDelaySlot)
+                return false;
+            switch (inst.opcode)
+            {
+            case OPCODE_SPECIAL:
+                switch (inst.function)
+                {
+                case SPECIAL_JR: case SPECIAL_JALR: case SPECIAL_SYSCALL: case SPECIAL_BREAK:
+                case SPECIAL_TGE: case SPECIAL_TGEU: case SPECIAL_TLT: case SPECIAL_TLTU:
+                case SPECIAL_TEQ: case SPECIAL_TNE:
+                    return false;
+                default:
+                    return true;
+                }
+            case OPCODE_ADDI: case OPCODE_ADDIU: case OPCODE_SLTI: case OPCODE_SLTIU:
+            case OPCODE_ANDI: case OPCODE_ORI: case OPCODE_XORI: case OPCODE_LUI:
+            case OPCODE_DADDI: case OPCODE_DADDIU: case OPCODE_LDL: case OPCODE_LDR:
+            case OPCODE_COP1: case OPCODE_MMI: case OPCODE_LQ: case OPCODE_SQ:
+            case OPCODE_LB: case OPCODE_LH: case OPCODE_LWL: case OPCODE_LW: case OPCODE_LBU: case OPCODE_LHU:
+            case OPCODE_LWR: case OPCODE_LWU:
+            case OPCODE_SB: case OPCODE_SH: case OPCODE_SWL: case OPCODE_SW: case OPCODE_SDL: case OPCODE_SDR:
+            case OPCODE_SWR: case OPCODE_CACHE: case OPCODE_LWC1: case OPCODE_PREF: case OPCODE_LQC2:
+            case OPCODE_LD: case OPCODE_SWC1: case OPCODE_SQC2: case OPCODE_SD:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // The VU0 macro FMAC instructions whose MAC and status flags nothing can read, by address.
+        //
+        // An FMAC instruction replaces the MAC flags and the Z, S, U, O bits of the status flag whole. So the
+        // flags of one are lost unread when the instructions after it, one after the other with no way in or
+        // out between them, reach the next FMAC instruction before anything that could read the flags. Only
+        // such straight runs are looked at, backwards from their ends: a branch, a call, its delay slot, a
+        // label, a gap in the addresses and the end of the function all end a run with the flags wanted.
+        // What is lost with them is their share of the sticky status bits: RecompilerConfig::skipUnreadVu0Flags.
+        void collectUnreadVu0Flags(const std::vector<Instruction> &instructions,
+                                   const std::unordered_set<uint32_t> &labels,
+                                   std::unordered_set<uint32_t> &unread)
+        {
+            // Whether the flags, as they are before the instruction after this one, are replaced unread.
+            bool replaced = false;
+            for (size_t i = instructions.size(); i-- > 0;)
+            {
+                const Instruction &inst = instructions[i];
+                const bool hasNext = i + 1 < instructions.size() &&
+                                     instructions[i + 1].address == inst.address + MIPS_INSTRUCTION_SIZE;
+                if (!hasNext || labels.contains(instructions[i + 1].address))
+                    replaced = false;
+                const bool inDelaySlot = i > 0 && instructions[i - 1].hasDelaySlot;
+                if (inDelaySlot || inst.hasDelaySlot)
+                {
+                    replaced = false;
+                    continue;
+                }
+
+                switch (VuTranslator::flagUse(inst))
+                {
+                case VuTranslator::FlagUse::Sets:
+                    if (replaced)
+                        unread.insert(inst.address);
+                    replaced = true;
+                    break;
+                case VuTranslator::FlagUse::Reads:
+                    replaced = false;
+                    break;
+                default:
+                    if (inst.opcode != OPCODE_COP2 && !keepsVu0Flags(inst))
+                        replaced = false;
+                    break;
+                }
+            }
         }
     }
 
@@ -73,6 +155,9 @@ namespace ps2recomp
         }
 
         const std::unordered_set<uint32_t> &internalTargets = analysisResult.entryPoints;
+        cg.m_unreadVu0Flags.clear();
+        if (cg.m_skipUnreadVu0Flags)
+            collectUnreadVu0Flags(instructions, internalTargets, cg.m_unreadVu0Flags);
         ConstantRegisterState constantRegisters;
         GifDmaKickPlan gifDmaKickPlan{};
         ss << "// Function: " << function.name << "\n";
