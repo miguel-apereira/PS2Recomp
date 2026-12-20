@@ -66,6 +66,25 @@ namespace ps2_guest
         bool enabled = false;                             // off with TGR_TRACE_CALLS or TGR_NO_FAST_CALLS
     };
     extern FastDispatch g_fastDispatch;
+    // A relaxed load of an atomic that the inline path below reads on every guest call. With MSVC's
+    // library, load() goes through a helper template (_Atomic_address_as) that /Ob1, the level the
+    // generated code is built at, leaves as a call: three calls, and the arguments saved around each, for
+    // three plain reads. On x86 a relaxed load of a lock-free atomic is a plain read of its value.
+    template <class T>
+#if defined(_MSC_VER)
+    __forceinline
+#else
+    inline
+#endif
+    T relaxedLoad(const std::atomic<T> &value) noexcept
+    {
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+        static_assert(sizeof(std::atomic<T>) == sizeof(T) && std::atomic<T>::is_always_lock_free);
+        return *reinterpret_cast<const volatile T *>(&value);
+#else
+        return value.load(std::memory_order_relaxed);
+#endif
+    }
     // Dispatcher unwinds on this thread (a checkpoint stopped a transfer).
     inline thread_local uint64_t g_guestUnwinds = 0;
 
@@ -86,9 +105,9 @@ namespace ps2_guest
         if (kind == Ps2GuestBranchKind::DirectCall && fast.enabled)
         {
             const uint32_t slot = (targetPc - fast.base) >> 2;
-            const uint32_t cycles = fast.callCycles.load(std::memory_order_relaxed);
+            const uint32_t cycles = relaxedLoad(fast.callCycles);
             if ((targetPc & 3u) == 0u && targetPc >= fast.base && slot < fast.slots &&
-                *fast.eeCycle + cycles < fast.fastUntil->load(std::memory_order_relaxed))
+                *fast.eeCycle + cycles < relaxedLoad(*fast.fastUntil))
             {
                 const GuestFunction function = fast.table[slot];
                 if (function != nullptr)
@@ -97,7 +116,7 @@ namespace ps2_guest
                     ctx->pc = targetPc;
                     const uint64_t unwindsBefore = g_guestUnwinds;
                     function(rdram, ctx, runtime);
-                    if (fast.stopRequested->load(std::memory_order_relaxed) || ctx->pc == 0u)
+                    if (relaxedLoad(*fast.stopRequested) || ctx->pc == 0u)
                     {
                         return false;
                     }
