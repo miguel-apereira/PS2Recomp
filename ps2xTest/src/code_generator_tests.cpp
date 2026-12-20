@@ -2283,6 +2283,81 @@ void register_code_generator_tests()
             t.IsTrue(gen.translateInstruction(qmtc2).find(restore) != std::string::npos, "QMTC2 to vf0 is undone");
         });
 
+        tc.Run("VU0 flags that the next FMAC operation replaces unread are left out on request", [](TestCase &t) {
+            // VADDx.xyzw vf<fd>, vf10, vf0x
+            const auto vaddx = [](uint32_t address, uint32_t fd) {
+                Instruction add{};
+                add.address = address;
+                add.opcode = OPCODE_COP2;
+                add.rs = COP2_CO;
+                add.function = VU0_S1_VADDx;
+                add.sa = fd;
+                add.rd = 10;
+                add.rt = 0;
+                add.vectorInfo.vectorField = 0xF;
+                return add;
+            };
+            Instruction cfc2{};
+            cfc2.address = 0x100C;
+            cfc2.opcode = OPCODE_COP2;
+            cfc2.rs = COP2_CFC2;
+            cfc2.rt = 2;
+            cfc2.rd = 17; // the MAC flags
+
+            Function func;
+            func.name = "vu0_flag_runs";
+            func.start = 0x1000;
+            func.end = 0x1024;
+            func.isRecompiled = true;
+            const std::vector<Instruction> instructions = {
+                vaddx(0x1000, 4),        // replaced by 0x1008 with only a load between
+                makeLw(0x1004, 8, 4, 0),
+                vaddx(0x1008, 5),        // read by the CFC2
+                cfc2,
+                vaddx(0x1010, 6),        // replaced by 0x1014
+                vaddx(0x1014, 7),        // the last before the jump: whoever runs next may read it
+                makeJr(0x1018, 31),
+                vaddx(0x101C, 8),        // delay slot
+                vaddx(0x1020, 9),        // the last of the function
+            };
+            const auto flagsOf = [](const std::string &code, int fd) {
+                return code.find("ps2_vu0_fmac_flags(ctx->vu0_mac_flags, ctx->vu0_status, ctx->vu0_vf[" +
+                                 std::to_string(fd) + "], 15);") != std::string::npos;
+            };
+
+            CodeGenerator all({}, {});
+            const std::string full = all.generateFunction(func, instructions, false);
+            for (int fd = 4; fd <= 9; ++fd)
+                t.IsTrue(flagsOf(full, fd), "without the option every FMAC operation sets the flags");
+
+            CodeGenerator gen({}, {});
+            gen.setSkipUnreadVu0Flags(true);
+            const std::string code = gen.generateFunction(func, instructions, false);
+            t.IsTrue(!flagsOf(code, 4), "flags replaced after a load are left out");
+            t.IsTrue(flagsOf(code, 5), "flags a CFC2 of the MAC register reads are kept");
+            t.IsTrue(!flagsOf(code, 6), "flags replaced by the next instruction are left out");
+            t.IsTrue(flagsOf(code, 7), "the last flags before a jump are kept");
+            t.IsTrue(flagsOf(code, 8), "flags set in a delay slot are kept");
+            t.IsTrue(flagsOf(code, 9), "the last flags of the function are kept");
+            t.IsTrue(code.find("ctx->vu0_vf[4]") != std::string::npos, "the instruction itself is still translated");
+
+            // The same run with a label on the second FMAC operation: code that jumps there is not looked at,
+            // so the flags before the label are kept.
+            Function looped = func;
+            looped.name = "vu0_flag_label";
+            looped.end = 0x1010;
+            const std::vector<Instruction> withLabel = {
+                vaddx(0x1000, 4),
+                vaddx(0x1004, 5),
+                makeBranch(0x1008, static_cast<uint32_t>(-2)), // back to 0x1004
+                makeNop(0x100C),
+            };
+            const std::string labelled = gen.generateFunction(looped, withLabel, false);
+            t.IsTrue(labelled.find("label_1004:") != std::string::npos, "the branch target got its label");
+            t.IsTrue(flagsOf(labelled, 4), "flags before a label are kept");
+            t.IsTrue(flagsOf(labelled, 5), "flags before a branch are kept");
+        });
+
         tc.Run("MOVZ and MOVN move 64 bits", [](TestCase &t) {
             CodeGenerator gen({}, {});
             Instruction inst{};

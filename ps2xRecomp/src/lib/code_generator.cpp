@@ -166,6 +166,11 @@ namespace ps2recomp
         m_localFunctionDeclarations = enabled;
     }
 
+    void CodeGenerator::setSkipUnreadVu0Flags(bool enabled)
+    {
+        m_skipUnreadVu0Flags = enabled;
+    }
+
     std::string CodeGenerator::runtimeHandlerDeclaration(const std::string &qualifiedName)
     {
         const size_t separator = qualifiedName.rfind("::");
