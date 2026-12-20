@@ -2903,7 +2903,7 @@ namespace ps2_guest
         return runtime->dispatchGuestBranch(rdram, ctx, targetPc, sourcePc, fallthroughPc, kind, debugName);
     }
 
-    bool eeCheckpointDue(PS2Runtime *runtime, uint32_t cycles) noexcept
+    bool eeCheckpointDueSlow(PS2Runtime *runtime, uint32_t cycles) noexcept
     {
         // Generated code's own charge: scaled by the EE overclock.
         return runtime->eeCheckpointDue(runtime->eeScheduler().guestCycles(cycles));
