@@ -51,9 +51,10 @@ namespace ps2_guest
                                  const char *debugName);
 
     using GuestFunction = void (*)(uint8_t *, R5900Context *, PS2Runtime *);
-    // What the inline path of a direct call needs from the runtime, as plain
-    // pointers so this header stays independent of the runtime's classes. The
-    // runtime fills it in (PS2Runtime's constructor, EeScheduler::setOverclock).
+    // What the inline paths of a call and of a loop's checkpoint need from the
+    // runtime, as plain pointers so this header stays independent of the
+    // runtime's classes. The runtime fills it in (PS2Runtime's constructor,
+    // EeScheduler::setOverclock).
     struct FastDispatch
     {
         GuestFunction *table = nullptr;
@@ -63,6 +64,7 @@ namespace ps2_guest
         const std::atomic<uint64_t> *fastUntil = nullptr; // EeScheduler::m_fastUntil (see checkpointDue)
         const std::atomic<bool> *stopRequested = nullptr;
         std::atomic<uint32_t> callCycles{8u};             // guestCycles(kGuestDispatchCycles)
+        std::atomic<uint32_t> loopCycles{32u};            // guestCycles(kGeneratedCheckpointCycles)
         bool enabled = false;                             // off with TGR_TRACE_CALLS or TGR_NO_FAST_CALLS
     };
     extern FastDispatch g_fastDispatch;
@@ -88,10 +90,11 @@ namespace ps2_guest
     // Dispatcher unwinds on this thread (a checkpoint stopped a transfer).
     inline thread_local uint64_t g_guestUnwinds = 0;
 
-    // A guest transfer. A direct call (JAL) with nothing due at its
-    // checkpoint goes straight through the function table here, inline in the
-    // generated code, as the dispatcher would have done it (less its debug
-    // history); everything else goes to the dispatcher.
+    // A guest transfer. A call (JAL, JALR) with nothing due at its checkpoint
+    // goes straight through the function table here, inline in the generated
+    // code, as the dispatcher would have done it (less its debug history);
+    // everything else goes to the dispatcher. The game's code is C++ with
+    // virtual functions: in its busiest functions most calls are JALR.
     inline bool dispatchGuestBranch(PS2Runtime *runtime,
                                     uint8_t *rdram,
                                     R5900Context *ctx,
@@ -102,7 +105,7 @@ namespace ps2_guest
                                     const char *debugName)
     {
         const FastDispatch &fast = g_fastDispatch;
-        if (kind == Ps2GuestBranchKind::DirectCall && fast.enabled)
+        if ((kind == Ps2GuestBranchKind::DirectCall || kind == Ps2GuestBranchKind::IndirectCall) && fast.enabled)
         {
             const uint32_t slot = (targetPc - fast.base) >> 2;
             const uint32_t cycles = relaxedLoad(fast.callCycles);
@@ -136,7 +139,25 @@ namespace ps2_guest
         }
         return dispatchGuestBranchSlow(runtime, rdram, ctx, targetPc, sourcePc, fallthroughPc, kind, debugName);
     }
-    bool eeCheckpointDue(PS2Runtime *runtime, uint32_t cycles = 32u) noexcept;
+    // The checkpoint at a loop's backward edge, through the scheduler.
+    bool eeCheckpointDueSlow(PS2Runtime *runtime, uint32_t cycles) noexcept;
+    // The same with nothing due, inline: the add and the compare of
+    // EeScheduler::checkpointDue. A loop of a few instructions paid a call
+    // for them on every round.
+    inline bool eeCheckpointDue(PS2Runtime *runtime, uint32_t cycles = 32u) noexcept
+    {
+        const FastDispatch &fast = g_fastDispatch;
+        if (cycles == 32u && fast.enabled)
+        {
+            const uint64_t cycle = *fast.eeCycle + relaxedLoad(fast.loopCycles);
+            if (cycle < relaxedLoad(*fast.fastUntil))
+            {
+                *fast.eeCycle = cycle;
+                return false;
+            }
+        }
+        return eeCheckpointDueSlow(runtime, cycles);
+    }
     // COP0 Count: the EE cycle counter, plus the offset MTC0 Count left in ctx->cop0_count.
     uint32_t readCop0Count(PS2Runtime *runtime, R5900Context *ctx) noexcept;
     void writeCop0Count(PS2Runtime *runtime, R5900Context *ctx, uint32_t value) noexcept;
