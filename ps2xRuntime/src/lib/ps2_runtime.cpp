@@ -2303,6 +2303,12 @@ uint32_t PS2Runtime::reserveAsyncCallbackStack(uint32_t size, uint32_t alignment
 
 uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *plain = m_memory.plainSpecial(vaddr, 1u))
+    {
+        uint8_t value;
+        std::memcpy(&value, plain, sizeof(value));
+        return value;
+    }
     try
     {
         return m_memory.read8(vaddr);
@@ -2316,6 +2322,12 @@ uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 
 uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *plain = m_memory.plainSpecial(vaddr, 2u))
+    {
+        uint16_t value;
+        std::memcpy(&value, plain, sizeof(value));
+        return value;
+    }
     try
     {
         return m_memory.read16(vaddr);
@@ -2329,6 +2341,12 @@ uint16_t PS2Runtime::Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 
 uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *plain = m_memory.plainSpecial(vaddr, 4u))
+    {
+        uint32_t value;
+        std::memcpy(&value, plain, sizeof(value));
+        return value;
+    }
     try
     {
         return m_memory.read32(vaddr);
@@ -2342,6 +2360,12 @@ uint32_t PS2Runtime::Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 
 uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *plain = m_memory.plainSpecial(vaddr, 8u))
+    {
+        uint64_t value;
+        std::memcpy(&value, plain, sizeof(value));
+        return value;
+    }
     try
     {
         return m_memory.read64(vaddr);
@@ -2355,6 +2379,10 @@ uint64_t PS2Runtime::Load64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 
 __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 {
+    if (const uint8_t *plain = m_memory.plainSpecial(vaddr, 16u))
+    {
+        return _mm_loadu_si128(reinterpret_cast<const __m128i *>(plain));
+    }
     try
     {
         return m_memory.read128(vaddr);
@@ -2369,6 +2397,11 @@ __m128i PS2Runtime::Load128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
 void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 1u, value, 0u, "WRITE8", ctx);
+    if (uint8_t *plain = m_memory.plainSpecial(vaddr, 1u))
+    {
+        std::memcpy(plain, &value, sizeof(value));
+        return;
+    }
     try
     {
         m_memory.write8(vaddr, value);
@@ -2382,6 +2415,11 @@ void PS2Runtime::Store8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8
 void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 2u, value, 0u, "WRITE16", ctx);
+    if (uint8_t *plain = m_memory.plainSpecial(vaddr, 2u))
+    {
+        std::memcpy(plain, &value, sizeof(value));
+        return;
+    }
     try
     {
         m_memory.write16(vaddr, value);
@@ -2395,6 +2433,15 @@ void PS2Runtime::Store16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
 void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 4u, value, 0u, "WRITE32", ctx);
+    if (uint8_t *plain = m_memory.plainSpecial(vaddr, 4u))
+    {
+        std::memcpy(plain, &value, sizeof(value));
+        if (m_memory.completedDmacQueued())
+        {
+            drainCompletedDmacHandlers(rdram); // as after any special 32-bit store
+        }
+        return;
+    }
     try
     {
         m_memory.write32(vaddr, value);
@@ -2409,6 +2456,11 @@ void PS2Runtime::Store32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint
 void PS2Runtime::Store64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value)
 {
     ps2TraceGuestWrite(rdram, vaddr, 8u, value, 0u, "WRITE64", ctx);
+    if (uint8_t *plain = m_memory.plainSpecial(vaddr, 8u))
+    {
+        std::memcpy(plain, &value, sizeof(value));
+        return;
+    }
     try
     {
         m_memory.write64(vaddr, value);
@@ -2424,6 +2476,11 @@ void PS2Runtime::Store128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m
     alignas(16) uint64_t _parts[2];
     _mm_storeu_si128(reinterpret_cast<__m128i *>(_parts), value);
     ps2TraceGuestWrite(rdram, vaddr, 16u, _parts[0], _parts[1], "WRITE128", ctx);
+    if (uint8_t *plain = m_memory.plainSpecial(vaddr, 16u))
+    {
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(plain), value);
+        return;
+    }
     try
     {
         m_memory.write128(vaddr, value);

@@ -195,6 +195,26 @@ public:
     // Memory access methods
     uint8_t *getRDRAM() { return m_rdram; }
     uint8_t *getScratchpad() { return m_scratchpad; }
+    // The host memory behind an access of `bytes` (a power of two) to the
+    // scratchpad or to VU0 data memory, when it is aligned and lies whole
+    // inside: there the access is the load or the store and nothing else
+    // (no register, no sync, no code to mark). nullptr for any other address,
+    // which takes readN / writeN. Games keep their working vectors in the
+    // scratchpad: about two million such accesses a second in a busy scene.
+    uint8_t *plainSpecial(uint32_t address, uint32_t bytes) const
+    {
+        uint32_t offset = address - PS2_SCRATCHPAD_BASE;
+        if ((offset & ~(PS2_SCRATCHPAD_SIZE - bytes)) == 0u)
+        {
+            return m_scratchpad + offset;
+        }
+        offset = address - PS2_VU0_DATA_BASE;
+        if ((offset & ~(PS2_VU0_DATA_SIZE - bytes)) == 0u)
+        {
+            return m_vu0Data + offset;
+        }
+        return nullptr;
+    }
     uint8_t *getIOPRAM() { return iop_ram; }
     uint64_t dmaStartCount() const { return m_dmaStartCount.load(std::memory_order_relaxed); }
     uint64_t gifCopyCount() const { return m_gifCopyCount.load(std::memory_order_relaxed); }
