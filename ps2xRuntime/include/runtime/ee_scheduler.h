@@ -404,6 +404,21 @@ public:
     {
         return std::chrono::nanoseconds(m_vblankHoldNs.load(std::memory_order_relaxed));
     }
+    // The VBlanks held since the start (never reset, unlike the stats below;
+    // from any thread): how many, how many of them fired without their frame
+    // after the longest hold, and the host time they fired late, together.
+    struct VBlankHoldTotals
+    {
+        uint64_t held = 0;
+        uint64_t expired = 0;
+        uint64_t lateNs = 0;
+    };
+    [[nodiscard]] VBlankHoldTotals vblankHoldTotals() const noexcept
+    {
+        return {m_vblanksHeldEver.load(std::memory_order_relaxed),
+                m_vblankHoldsExpiredEver.load(std::memory_order_relaxed),
+                m_vblankHoldEverNs.load(std::memory_order_relaxed)};
+    }
 
     // Display sync: each VBlank's host time snaps to the display's refresh
     // grid (anchor: the host time of one display vblank; period: its refresh
@@ -714,6 +729,9 @@ private:
     std::atomic<uint64_t> m_vblanksHeld{0};
     std::atomic<uint64_t> m_vblankHoldsExpired{0};
     std::atomic<uint64_t> m_vblankHoldTotalNs{0};
+    std::atomic<uint64_t> m_vblanksHeldEver{0}; // vblankHoldTotals()
+    std::atomic<uint64_t> m_vblankHoldsExpiredEver{0};
+    std::atomic<uint64_t> m_vblankHoldEverNs{0};
     std::atomic<uint64_t> m_idleWaitNs{0};
 
     mutable std::mutex m_snapshotMutex;

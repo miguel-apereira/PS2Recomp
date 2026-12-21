@@ -2539,12 +2539,15 @@ void EeScheduler::processDueDeadlines()
                     const int64_t late = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                              std::chrono::steady_clock::now() - scheduled.hostDeadline)
                                              .count();
+                    const uint64_t lateNs = static_cast<uint64_t>(std::max<int64_t>(0, late));
                     m_vblanksHeld.fetch_add(1u, std::memory_order_relaxed);
-                    m_vblankHoldTotalNs.fetch_add(static_cast<uint64_t>(std::max<int64_t>(0, late)),
-                                                  std::memory_order_relaxed);
+                    m_vblanksHeldEver.fetch_add(1u, std::memory_order_relaxed);
+                    m_vblankHoldTotalNs.fetch_add(lateNs, std::memory_order_relaxed);
+                    m_vblankHoldEverNs.fetch_add(lateNs, std::memory_order_relaxed);
                     if (late >= m_vblankHoldNs.load(std::memory_order_relaxed))
                     {
                         m_vblankHoldsExpired.fetch_add(1u, std::memory_order_relaxed);
+                        m_vblankHoldsExpiredEver.fetch_add(1u, std::memory_order_relaxed);
                     }
                 }
                 // The game speed scales the VBlank's host time (setSpeed).
