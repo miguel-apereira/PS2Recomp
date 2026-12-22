@@ -347,6 +347,7 @@ public:
         percent = std::clamp(percent, 25u, 800u);
         m_guestCycleScale.store((256u * 100u + percent / 2u) / percent, std::memory_order_relaxed);
         ps2_guest::g_fastDispatch.callCycles.store(guestCycles(kGuestDispatchCycles), std::memory_order_relaxed);
+        ps2_guest::g_fastDispatch.loopCycles.store(guestCycles(kGeneratedCheckpointCycles), std::memory_order_relaxed);
     }
     // The clock and checkpoint limit for the inline path of direct calls.
     void exportFastDispatch(ps2_guest::FastDispatch &fast) noexcept
@@ -354,6 +355,7 @@ public:
         fast.eeCycle = &m_eeCycle;
         fast.fastUntil = &m_fastUntil;
         fast.callCycles.store(guestCycles(kGuestDispatchCycles), std::memory_order_relaxed);
+        fast.loopCycles.store(guestCycles(kGeneratedCheckpointCycles), std::memory_order_relaxed);
     }
     [[nodiscard]] uint32_t overclock() const noexcept
     {
@@ -378,6 +380,45 @@ public:
     // while the guest runs.
     void setVBlankCatchUp(bool enabled) noexcept { m_vblankCatchUp.store(enabled, std::memory_order_relaxed); }
     [[nodiscard]] bool vblankCatchUp() const noexcept { return m_vblankCatchUp.load(std::memory_order_relaxed); }
+
+    // VBlank hold. A game that flips at VBlanks loses a whole VBlank when a
+    // frame's work ends a little after one: 17 ms of work at 60 VBlanks a
+    // second show as 30 frames a second. With a hold, a VBlank whose host
+    // time has come waits while `busy` says the host's frame is still in
+    // work, at most `most` past its host time, and fires as soon as `busy`
+    // says no. The VBlanks after it keep their own host times (the grid does
+    // not move), so a frame that starts late has that much less time, and the
+    // lateness never passes `most`: beyond it the VBlank fires without the
+    // frame, as without a hold. Only with VBlank catch-up at a game speed
+    // above 0, and only while a guest thread has work (an idle EE takes the
+    // VBlank at once). `busy` is called on the executor thread, inside the
+    // scheduler (it must not call back into it), with the current host time.
+    // Set it before run(); `most` may change while the guest runs, 0 is off.
+    void setVBlankHold(std::function<bool(std::chrono::steady_clock::time_point)> busy,
+                       std::chrono::nanoseconds most);
+    void setVBlankHoldMost(std::chrono::nanoseconds most) noexcept
+    {
+        m_vblankHoldNs.store(most.count() < 0 ? 0 : most.count(), std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::chrono::nanoseconds vblankHoldMost() const noexcept
+    {
+        return std::chrono::nanoseconds(m_vblankHoldNs.load(std::memory_order_relaxed));
+    }
+    // The VBlanks held since the start (never reset, unlike the stats below;
+    // from any thread): how many, how many of them fired without their frame
+    // after the longest hold, and the host time they fired late, together.
+    struct VBlankHoldTotals
+    {
+        uint64_t held = 0;
+        uint64_t expired = 0;
+        uint64_t lateNs = 0;
+    };
+    [[nodiscard]] VBlankHoldTotals vblankHoldTotals() const noexcept
+    {
+        return {m_vblanksHeldEver.load(std::memory_order_relaxed),
+                m_vblankHoldsExpiredEver.load(std::memory_order_relaxed),
+                m_vblankHoldEverNs.load(std::memory_order_relaxed)};
+    }
 
     // Display sync: each VBlank's host time snaps to the display's refresh
     // grid (anchor: the host time of one display vblank; period: its refresh
@@ -432,6 +473,9 @@ public:
         uint64_t dropped = 0;   // VBlanks dropped because the host fell too far behind
         uint64_t pacingWaitNs = 0; // host time the EE waited for a due VBlank's host time
         uint64_t idleWaitNs = 0;   // host time it waited with no guest thread to run
+        uint64_t held = 0;         // VBlanks that waited for the host's frame (setVBlankHold)
+        uint64_t holdExpired = 0;  // of those, the ones that fired without it after the longest hold
+        uint64_t holdNs = 0;       // host time the held ones fired after their own, together
     };
     // Counts since the last call.
     [[nodiscard]] VBlankCatchUpStats takeVBlankCatchUpStats() noexcept;
@@ -532,6 +576,8 @@ private:
         uint64_t sequence = 0;
         bool early = false; // brought forward by VBlank catch-up
         uint64_t dueCycle = 0; // early: the cycle it was due at before that
+        bool holding = false; // VBlank hold: not due in this pass (see m_holdRecheckCycle)
+        bool held = false;    // it waited at least one pass (for the stats)
     };
 
     void assertExecutor() const;
@@ -674,6 +720,18 @@ private:
     std::atomic<uint64_t> m_stallCyclesCredited{0};
     std::atomic<uint64_t> m_vblanksDropped{0};
     std::atomic<uint64_t> m_pacingWaitNs{0}; // VBlankCatchUpStats
+    // VBlank hold (setVBlankHold). While a VBlank is held, the deadlines are
+    // looked at again once the EE clock reaches m_holdRecheckCycle.
+    std::function<bool(std::chrono::steady_clock::time_point)> m_vblankHoldBusy;
+    std::atomic<int64_t> m_vblankHoldNs{0};
+    uint64_t m_holdRecheckCycle = 0; // 0: nothing held. With m_eventMutex.
+    bool m_eeIdle = false;           // executor only: no guest thread had work at the last look
+    std::atomic<uint64_t> m_vblanksHeld{0};
+    std::atomic<uint64_t> m_vblankHoldsExpired{0};
+    std::atomic<uint64_t> m_vblankHoldTotalNs{0};
+    std::atomic<uint64_t> m_vblanksHeldEver{0}; // vblankHoldTotals()
+    std::atomic<uint64_t> m_vblankHoldsExpiredEver{0};
+    std::atomic<uint64_t> m_vblankHoldEverNs{0};
     std::atomic<uint64_t> m_idleWaitNs{0};
 
     mutable std::mutex m_snapshotMutex;

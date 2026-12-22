@@ -276,22 +276,45 @@ inline bool ps2_fnormal(float r)
     return (std::bit_cast<uint32_t>(r) * 2u + 0x01000000u) >= 0x02000000u;
 }
 
+// A host result r of an addition, subtraction or multiplication that is not a normal number. With exponent 0
+// it is +-0 with r's sign, as ps2_vfinish has it for vectors, and that is also what the slow functions return
+// for it (the host result when it is a zero; the sign of the exact result when it is smaller than 2^-126):
+// finished here, without a call. A result of exactly zero is common (a product with a zero, a difference of
+// equals). Only exponent 255 needs the slow functions.
+// The normal case stays one compare and a branch not taken: testing the exponent for 0 and for 255 in turn
+// on every result (two taken branches each) made a city drive 10% slower.
+inline bool ps2_fover(float r)
+{
+    return (std::bit_cast<uint32_t>(r) & PS2_FLOAT_EXP_MASK) == PS2_FLOAT_EXP_MASK;
+}
+
+inline float ps2_fzero(float r)
+{
+    return std::bit_cast<float>(std::bit_cast<uint32_t>(r) & PS2_FLOAT_SIGN_MASK);
+}
+
 inline float ps2_fadd(float a, float b)
 {
     const float r = a + b;
-    return ps2_fnormal(r) ? r : ps2_fadd_slow(a, b);
+    if (ps2_fnormal(r)) [[likely]]
+        return r;
+    return ps2_fover(r) ? ps2_fadd_slow(a, b) : ps2_fzero(r);
 }
 
 inline float ps2_fsub(float a, float b)
 {
     const float r = a - b;
-    return ps2_fnormal(r) ? r : ps2_fsub_slow(a, b);
+    if (ps2_fnormal(r)) [[likely]]
+        return r;
+    return ps2_fover(r) ? ps2_fsub_slow(a, b) : ps2_fzero(r);
 }
 
 inline float ps2_fmul(float a, float b)
 {
     const float r = a * b;
-    return ps2_fnormal(r) ? r : ps2_fmul_slow(a, b);
+    if (ps2_fnormal(r)) [[likely]]
+        return r;
+    return ps2_fover(r) ? ps2_fmul_slow(a, b) : ps2_fzero(r);
 }
 
 inline float ps2_fdiv(float a, float b)

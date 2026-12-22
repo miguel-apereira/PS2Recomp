@@ -233,7 +233,18 @@ EeScheduler::VBlankCatchUpStats EeScheduler::takeVBlankCatchUpStats() noexcept
     stats.dropped = m_vblanksDropped.exchange(0u, std::memory_order_relaxed);
     stats.pacingWaitNs = m_pacingWaitNs.exchange(0u, std::memory_order_relaxed);
     stats.idleWaitNs = m_idleWaitNs.exchange(0u, std::memory_order_relaxed);
+    stats.held = m_vblanksHeld.exchange(0u, std::memory_order_relaxed);
+    stats.holdExpired = m_vblankHoldsExpired.exchange(0u, std::memory_order_relaxed);
+    stats.holdNs = m_vblankHoldTotalNs.exchange(0u, std::memory_order_relaxed);
     return stats;
+}
+
+void EeScheduler::setVBlankHold(std::function<bool(std::chrono::steady_clock::time_point)> busy,
+                                std::chrono::nanoseconds most)
+{
+    std::lock_guard lock(m_eventMutex);
+    m_vblankHoldBusy = std::move(busy);
+    setVBlankHoldMost(most);
 }
 
 void EeScheduler::runPacer()
@@ -359,6 +370,8 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     m_stopRequested.store(false, std::memory_order_release);
     m_checkpointPending.store(false, std::memory_order_release);
     m_hostDeadlineDue.store(false, std::memory_order_release);
+    m_holdRecheckCycle = 0u;
+    m_eeIdle = false;
     m_lastVBlankStartCycle = 0u;
     m_lastFullPassCycle = 0u;
     m_vblanksCaughtUp.store(0u, std::memory_order_relaxed);
@@ -443,6 +456,7 @@ void EeScheduler::run()
                 copyMainContextToRuntime();
                 publishIdleDebugContext();
                 publishSnapshot();
+                m_eeIdle = true; // no VBlank is held for an EE with nothing to run
                 waitForEvent();
                 continue;
             }
@@ -466,6 +480,7 @@ void EeScheduler::run()
             }
         }
 
+        m_eeIdle = false;
         GuestThread *running = currentThread();
         assert(running != nullptr);
         if (running->resumeCompletion)
@@ -2363,6 +2378,24 @@ void EeScheduler::processDueDeadlines()
             const auto now = std::chrono::steady_clock::now();
             g_deadlineClockReads.store(g_deadlineClockReads.load(std::memory_order_relaxed) + 1u,
                                        std::memory_order_relaxed);
+            // VBlank hold (setVBlankHold), decided anew in every pass: a
+            // VBlank whose host time has come waits while the host's frame
+            // is in work, and is looked at again a stride of cycles on.
+            m_holdRecheckCycle = 0u;
+            const std::chrono::nanoseconds holdMost(
+                catchUp && !m_eeIdle && m_vblankHoldBusy ? m_vblankHoldNs.load(std::memory_order_relaxed) : 0);
+            for (ScheduledEvent &item : m_deadlines)
+            {
+                item.holding = false;
+                if (holdMost.count() <= 0 || item.event.type != EeEventType::VBlankStart ||
+                    item.hostDeadline > now || now - item.hostDeadline >= holdMost || !m_vblankHoldBusy(now))
+                {
+                    continue;
+                }
+                item.holding = true;
+                item.held = true;
+                m_holdRecheckCycle = m_eeCycle + kFullPassStrideCycles;
+            }
             if (catchUp)
             {
                 // The time the EE stood still in a memory access passed in
@@ -2381,7 +2414,7 @@ void EeScheduler::processDueDeadlines()
                 bool lowered = false;
                 for (ScheduledEvent &item : m_deadlines)
                 {
-                    if (item.event.type != EeEventType::VBlankStart || item.hostDeadline > now)
+                    if (item.event.type != EeEventType::VBlankStart || item.hostDeadline > now || item.holding)
                     {
                         continue;
                     }
@@ -2406,7 +2439,7 @@ void EeScheduler::processDueDeadlines()
             }
             for (const ScheduledEvent &item : m_deadlines)
             {
-                if (item.deadlineCycle <= m_eeCycle &&
+                if (!item.holding && item.deadlineCycle <= m_eeCycle &&
                     (pacingDeadline == std::chrono::steady_clock::time_point{} ||
                      item.hostDeadline < pacingDeadline))
                 {
@@ -2441,7 +2474,7 @@ void EeScheduler::processDueDeadlines()
             const auto pacedNow = std::chrono::steady_clock::now();
             auto firstFuture = std::partition(m_deadlines.begin(), m_deadlines.end(),
                                               [this, pacedNow](const ScheduledEvent &item)
-                                              { return item.deadlineCycle <= m_eeCycle &&
+                                              { return !item.holding && item.deadlineCycle <= m_eeCycle &&
                                                        item.hostDeadline <= pacedNow; });
             due.insert(due.end(),
                        std::make_move_iterator(m_deadlines.begin()),
@@ -2501,6 +2534,22 @@ void EeScheduler::processDueDeadlines()
                     }
                 }
                 m_lastVBlankStartCycle = m_eeCycle;
+                if (scheduled.held)
+                {
+                    const int64_t late = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                             std::chrono::steady_clock::now() - scheduled.hostDeadline)
+                                             .count();
+                    const uint64_t lateNs = static_cast<uint64_t>(std::max<int64_t>(0, late));
+                    m_vblanksHeld.fetch_add(1u, std::memory_order_relaxed);
+                    m_vblanksHeldEver.fetch_add(1u, std::memory_order_relaxed);
+                    m_vblankHoldTotalNs.fetch_add(lateNs, std::memory_order_relaxed);
+                    m_vblankHoldEverNs.fetch_add(lateNs, std::memory_order_relaxed);
+                    if (late >= m_vblankHoldNs.load(std::memory_order_relaxed))
+                    {
+                        m_vblankHoldsExpired.fetch_add(1u, std::memory_order_relaxed);
+                        m_vblankHoldsExpiredEver.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                }
                 // The game speed scales the VBlank's host time (setSpeed).
                 std::chrono::nanoseconds period = kVBlankPeriod;
                 std::chrono::nanoseconds duration = kVBlankDuration;
@@ -2821,6 +2870,20 @@ void EeScheduler::updateNextDeadline()
                                          return left.sequence < right.sequence;
                                      });
     m_nextDeadlineCycle.store(it->deadlineCycle, std::memory_order_release);
+    if (m_holdRecheckCycle != 0u)
+    {
+        // A held VBlank is not due at its own cycle: the next look is at the
+        // recheck cycle, or at another deadline before it.
+        uint64_t next = m_holdRecheckCycle;
+        for (const ScheduledEvent &item : m_deadlines)
+        {
+            if (!item.holding && item.deadlineCycle < next)
+            {
+                next = item.deadlineCycle;
+            }
+        }
+        m_nextDeadlineCycle.store(next, std::memory_order_release);
+    }
     m_fastUntil.store(0u, std::memory_order_seq_cst);
 }
 

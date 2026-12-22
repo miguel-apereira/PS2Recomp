@@ -1025,6 +1025,7 @@ namespace ps2recomp
             m_codeGenerator->setJalrIndirectFallback(m_config.jalrIndirectFallback);
             m_codeGenerator->setEmitInstructionComments(true);
             m_codeGenerator->setLocalFunctionDeclarations(m_config.incrementalOutput);
+            m_codeGenerator->setSkipUnreadVu0Flags(m_config.skipUnreadVu0Flags);
 
             fs::create_directories(m_config.outputPath);
 
